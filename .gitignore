@@ -1,0 +1,12 @@
+/build/
+/bin/
+*.log
+*.user
+*.pfx
+*.p12
+*.key
+*.pem
+*.state
+*.obj
+*.pdb
+.vs/
