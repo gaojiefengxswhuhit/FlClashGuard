@@ -105,8 +105,8 @@ GUID id(bool trial,unsigned family=0,Kind kind=Layer){
 }
 const GUID& layer(unsigned family){return family==4?FWPM_LAYER_ALE_AUTH_CONNECT_V4:FWPM_LAYER_ALE_AUTH_CONNECT_V6;}
 const wchar_t* label(Kind k){
-    static const wchar_t* names[]={L"FlClash Guard",L"Block direct",L"Loopback",L"FlClash Core",
-        L"FlClash TUN",L"DHCP",L"Router solicitation",L"Router advertisement",L"Neighbor solicitation",L"Neighbor advertisement",L"Temporary pause"};
+    static const wchar_t* names[]={L"FlClash Guard",L"Block direct",L"Loopback",L"Proxy Core",
+        L"Proxy TUN",L"DHCP",L"Router solicitation",L"Router advertisement",L"Neighbor solicitation",L"Neighbor advertisement",L"Temporary pause"};
     return names[k];
 }
 struct Rule {unsigned family;Kind kind;};
@@ -124,7 +124,8 @@ struct Filter {
     FWPM_FILTER_CONDITION0 c[3]={};
     UINT64 weight=0,luid=0,expires=0;
     wstring name;
-    Filter(Rule r,bool trial,UINT64 tun,FWP_BYTE_BLOB* app,UINT64 until=0):luid(tun){
+    Client client;
+    Filter(Rule r,bool trial,UINT64 tun,FWP_BYTE_BLOB* app,UINT64 until=0,Client selected=Client::Fl):luid(tun),client(selected){
         auto k=r.kind;auto v4=r.family==4;
         f.filterKey=id(trial,r.family,k);f.layerKey=layer(r.family);f.subLayerKey=id(trial);
         name=wstring(L"FlClash Guard / ")+label(k)+(v4?L" IPv4":L" IPv6");
@@ -146,7 +147,9 @@ struct Filter {
         case Loop:
             condition(FWPM_CONDITION_FLAGS,FWP_UINT32).uint32=FWP_CONDITION_FLAG_IS_LOOPBACK;
             c[0].matchType=FWP_MATCH_FLAGS_ALL_SET;break;
-        case Core: condition(FWPM_CONDITION_ALE_APP_ID,FWP_BYTE_BLOB_TYPE).byteBlob=app;break;
+        case Core:
+            f.providerData.size=sizeof(client);f.providerData.data=reinterpret_cast<UINT8*>(&client);
+            condition(FWPM_CONDITION_ALE_APP_ID,FWP_BYTE_BLOB_TYPE).byteBlob=app;break;
         case Tun: condition(FWPM_CONDITION_IP_LOCAL_INTERFACE,FWP_UINT64).uint64=&luid;break;
         case Dhcp:
             condition(FWPM_CONDITION_IP_PROTOCOL,FWP_UINT8).uint8=IPPROTO_UDP;
@@ -184,6 +187,17 @@ bool get(HANDLE engine,bool trial,Rule rule,UINT64* context=nullptr){
             throw Error{ERROR_INVALID_DATA,L"TUN 规则无法识别"};
         if(context)*context=*f.filterCondition[0].conditionValue.uint64;
     }
+    if(rule.kind==Core){
+        if(f.numFilterConditions!=1||f.filterCondition[0].fieldKey!=FWPM_CONDITION_ALE_APP_ID||
+           f.filterCondition[0].matchType!=FWP_MATCH_EQUAL||f.filterCondition[0].conditionValue.type!=FWP_BYTE_BLOB_TYPE||
+           !f.filterCondition[0].conditionValue.byteBlob)throw Error{ERROR_INVALID_DATA,L"核心规则无法识别"};
+        // Older releases did not tag the single FlClash core.
+        if(f.providerData.size){
+            if(f.providerData.size!=1||!f.providerData.data||*f.providerData.data>BYTE(Client::Alpha))
+                throw Error{ERROR_INVALID_DATA,L"无法识别保护客户端"};
+            if(context)*context=*f.providerData.data;
+        }
+    }
     if(context&&rule.kind==Pause){
         if(f.providerData.size!=sizeof(UINT64)||!f.providerData.data)
             throw Error{ERROR_INVALID_DATA,L"无法读取放行时间"};
@@ -196,7 +210,10 @@ template<class Lookup>State readRules(bool trial,Lookup read){
     UINT64 v6=0;
     bool a=read(Rule{4,Tun},&s.luid),b=read(Rule{6,Tun},&v6);
     if(a!=b||s.luid!=v6)return {Mode::Fault};
-    for(auto r:plan(0))if(!read(r,nullptr))return {Mode::Fault};
+    UINT64 app4=0,app6=0;
+    if(!read(Rule{4,Core},&app4)||!read(Rule{6,Core},&app6)||app4!=app6||app4>BYTE(Client::Alpha))return {Mode::Fault};
+    s.client=Client(app4);
+    for(auto r:plan(0))if(r.kind!=Core&&!read(r,nullptr))return {Mode::Fault};
     if(!trial){
         UINT64 pause6=0;
         a=read(Rule{4,Pause},&s.until);b=read(Rule{6,Pause},&pause6);
@@ -222,28 +239,43 @@ void removeOwn(Engine& e){
         GUID g=id(false);check(FwpmSubLayerDeleteByKey0(e.h,&g),L"删除子层失败，请先结束临时放行");
     });
 }
-void install(Engine& e,bool trial,UINT64 luid,FWP_BYTE_BLOB* app,bool dryRun=false){
+void install(Engine& e,bool trial,UINT64 luid,FWP_BYTE_BLOB* app,bool dryRun=false,Client client=Client::Fl){
     e.transaction([&]{
         FWPM_SUBLAYER0 sub={};sub.subLayerKey=id(trial);
         sub.displayData.name=const_cast<LPWSTR>(trial?L"FlClash Guard / Trial":L"FlClash Guard");
         sub.weight=0x7e00;
         check(FwpmSubLayerAdd0(e.h,&sub,ownSecurity()),L"创建保护子层失败");
-        for(auto r:plan(luid))Filter(r,trial,luid,app).add(e.h);
+        for(auto r:plan(luid))Filter(r,trial,luid,app,0,client).add(e.h);
         if(dryRun){
             for(unsigned family:{4u,6u}){
-                UINT64 bound=0,until=0;
+                UINT64 bound=0,until=0,core=0;
                 Filter({family,Pause},trial,0,nullptr,12345).add(e.h);
-                if(!get(e.h,trial,{family,Tun},&bound)||bound!=luid||
+                if(!get(e.h,trial,{family,Core},&core)||core!=BYTE(client)||
+                   !get(e.h,trial,{family,Tun},&bound)||bound!=luid||
                    !get(e.h,trial,{family,Pause},&until)||until!=12345)
                     throw Error{ERROR_INVALID_DATA,L"预检事务内读取失败"};
             }
         }
     },dryRun);
 }
-void rebind(Engine& e,UINT64 luid){
+void appId(Client c,WfpMem<FWP_BYTE_BLOB>& app){
+    check(FwpmGetAppIdFromFileName0(coreFile(c).c_str(),&app.p),L"无法识别代理核心文件");
+}
+void rebind(Engine& e,const Net& net){
+    const auto current=status(e.h);
+    if(current.mode!=Mode::On&&current.mode!=Mode::Paused)return;
+    UINT64 luid=net.ready()?net.luid:0;
+    bool switchCore=net.ready()&&net.client!=current.client;
+    if(!switchCore&&luid==current.luid)return;
+    WfpMem<FWP_BYTE_BLOB> app;
+    if(switchCore)appId(net.client,app);
     e.transaction([&]{
         if(!hasLayer(e.h,false))return;
         for(auto family:{4u,6u}){
+            if(switchCore){
+                erase(e.h,{family,Core});
+                Filter({family,Core},false,0,app.p,0,net.client).add(e.h);
+            }
             erase(e.h,{family,Tun});
             if(luid)Filter({family,Tun},false,luid,nullptr).add(e.h);
         }
@@ -253,12 +285,12 @@ void validate(){
     Engine stat;
     if(status(stat.h).mode!=Mode::Off)throw Error{ERROR_BUSY,L"请在未开启保护时检查规则"};
     auto n=network(true);
-    if(!n.ready())throw Error{ERROR_NOT_READY,L"请检查 FlClash 核心路径及双栈路由"};
+    if(!n.ready())throw Error{ERROR_NOT_READY,L"请检查代理核心路径，确保 IPv4 和 IPv6 经过同一虚拟网卡"};
     WfpMem<FWP_BYTE_BLOB> app;
-    check(FwpmGetAppIdFromFileName0(coreFile().c_str(),&app.p),L"无法识别 FlClash 核心");
+    appId(n.client,app);
     Engine trial(true);
-    install(trial,true,n.luid,app.p,true);
-    install(stat,false,n.luid,app.p,true);
+    install(trial,true,n.luid,app.p,true,n.client);
+    install(stat,false,n.luid,app.p,true,n.client);
     if(status(stat.h).mode!=Mode::Off)throw Error{ERROR_INVALID_DATA,L"预检后状态变化，请核查"};
     report(L"检查通过",L"可以试用保护。检查用的规则已撤销，保护尚未开启。");
 }
@@ -337,7 +369,7 @@ bool countdown(Countdown c){
     cfg.pszWindowTitle=TITLE;cfg.pszMainIcon=TD_SHIELD_ICON;
     cfg.pszMainInstruction=c.trial?L"先试一下能不能上网":L"已暂停保护 10 分钟";
     cfg.pszContent=c.trial?
-        L"请打开常用网页。能上网就点「保留保护」，打不开就点「撤销试用」。\n\n保留后，退出 FlClash 会限制联网。重启电脑后需重新开启保护。":
+        L"请打开常用网页。能上网就点「保留保护」，打不开就点「撤销试用」。\n\n保留后，退出代理会限制联网。重启电脑后需重新开启保护。":
         L"应用现在可以直接联网。关闭这个窗口即可提前恢复保护。";
     cfg.pszFooter=L"倒计时";cfg.cButtons=c.trial?2:1;cfg.pButtons=choices+(c.trial?0:1);
     cfg.nDefaultButton=IDCANCEL;cfg.pfCallback=tick;cfg.lpCallbackData=(LONG_PTR)&c;
@@ -345,36 +377,33 @@ bool countdown(Countdown c){
     return result==101&&GetTickCount64()<c.deadline;
 }
 void monitor(Engine& e){
-    // Only update the TUN exception. Both default blocks stay in place throughout.
+    // Swap the selected core and TUN atomically. Both default blocks stay in place.
     Handle singleton(CreateMutexW(nullptr,FALSE,L"Local\\FlClashGuard.Monitor.6c13c9e7"));
     if(!singleton.h||GetLastError()==ERROR_ALREADY_EXISTS)return;
     for(;;){
         Sleep(2400);
         if(!hasLayer(e.h,false))return;
-        UINT64 bound=0;get(e.h,false,{4,Tun},&bound);
-        auto net=network(true);
-        UINT64 next=net.pid?net.luid:0;
-        if(next!=bound)rebind(e,next);
+        rebind(e,network(true));
     }
 }
 void start(){
     Engine permanent;
     if(status(permanent.h).mode!=Mode::Off)throw Error{ERROR_BUSY,L"保护已开启或需要先恢复网络"};
     WfpMem<FWP_BYTE_BLOB> app;
-    check(FwpmGetAppIdFromFileName0(coreFile().c_str(),&app.p),L"无法识别 FlClash 核心文件");
     {
         Engine trial(true);
         Handle cancel(CreateEventW(nullptr,TRUE,FALSE,CANCEL_EVENT));
         if(!cancel.h)check(GetLastError(),L"创建试用撤销信号失败");
         Net n=network(true);
-        if(!n.ready())throw Error{ERROR_NOT_READY,L"请先打开 FlClash 的虚拟网卡（TUN），等首页显示「已就绪」后再试。"};
-        install(trial,true,n.luid,app.p);
+        if(!n.ready())throw Error{ERROR_NOT_READY,L"请先打开一个代理客户端的虚拟网卡（TUN），等首页显示「已就绪」后再试。"};
+        appId(n.client,app);
+        install(trial,true,n.luid,app.p,false,n.client);
         if(status(trial.h).mode!=Mode::Trial)throw Error{ERROR_INVALID_DATA,L"无法核对试用规则"};
         if(!countdown({GetTickCount64()+60000,cancel.h,true})||WaitForSingleObject(cancel.h,0)==WAIT_OBJECT_0)return;
         Net current=network(true);
-        if(!current.ready()||current.luid!=n.luid)throw Error{ERROR_RETRY,L"试用期间接口已变化，已取消"};
+        if(!current.ready()||current.luid!=n.luid||current.client!=n.client)throw Error{ERROR_RETRY,L"试用期间接口或核心已变化，已取消"};
         // Overlap the two sublayers. Closing the trial session only removes its dynamic rules.
-        install(permanent,false,n.luid,app.p);
+        install(permanent,false,n.luid,app.p,false,n.client);
     }
     try {
         if(status(permanent.h).mode!=Mode::On)throw Error{ERROR_INVALID_DATA,L"保护规则校验失败"};
@@ -422,8 +451,8 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
             else if(panelPid)sendResult(L"已关闭保护",L"现在允许应用直接上网。");
         }else if(arg==L"--refresh"){
             Engine e;if(status(e.h).mode!=Mode::On)throw Error{ERROR_NOT_READY,L"未开启保护"};
-            Net n=network(true);rebind(e,n.pid?n.luid:0);
-            if(panelPid)sendResult(L"已重新检查网卡",n.ready()?L"已识别 FlClash 虚拟网卡。":L"仍在等待 FlClash 连接。");
+            Net n=network(true);rebind(e,n);
+            if(panelPid)sendResult(L"已重新检查网卡",n.ready()?wstring(L"已识别 ")+clientName(n.client)+L" 虚拟网卡。":L"仍在等待代理连接。");
             monitor(e);
         }else return 2;
         return 0;
@@ -434,6 +463,35 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
 }
 int policyTests(){
     int bad=0;
+    std::vector<Net> adapters={{11,0,1,false,false,Client::Fl},{22,0,2,false,false,Client::Verge}};
+    auto select=[&](Cores p,UINT64 a,UINT64 b){return chooseClient(p,adapters,a,b);};
+    auto fl=select({100,200,0},11,11),vg=select({100,200,0},22,22),alpha=select({0,0,300},22,22);
+    if(!fl.ready()||fl.client!=Client::Fl||!vg.ready()||vg.client!=Client::Verge||vg.pid!=200||
+       !alpha.ready()||alpha.client!=Client::Alpha||alpha.pid!=300)bad++;
+    if(!select({100,200,0},11,22).conflict||select({100,200,0},11,22).ready()||
+       select({0,200,300},22,22).ready()||select({100,0,0},22,22).ready()||
+       select({0,200,0},22,0).ready()||select({},22,22).ready()||select({0,200,0},77,77).ready())bad++;
+    MIB_IF_ROW2 testRow={};testRow.OperStatus=IfOperStatusUp;
+    wcscpy_s(testRow.Description,L"Meta Tunnel");wcscpy_s(testRow.Alias,L"Mihomo");
+    if(!knownTunnel(testRow,false)||knownTunnel(testRow,true))bad++;
+    testRow.InterfaceAndOperStatusFlags.HardwareInterface=1;
+    if(knownTunnel(testRow,false))bad++;
+    for(auto c:clients){
+        FWP_BYTE_BLOB app={};
+        for(unsigned family:{4u,6u}){
+            Filter f({family,Core},false,0,&app,0,c);
+            if(f.f.providerData.size!=1||*f.f.providerData.data!=BYTE(c)||f.c[0].conditionValue.byteBlob!=&app)bad++;
+        }
+        auto bound=readRules(false,[&](Rule r,UINT64* ctx){
+            if(r.kind==Core)*ctx=BYTE(c);
+            return r.kind!=Pause&&r.kind!=Tun;
+        });
+        if(bound.mode!=Mode::On||bound.client!=c)bad++;
+    }
+    if(readRules(false,[](Rule r,UINT64* ctx){
+        if(r.kind==Core)*ctx=r.family==4?0:1;
+        return r.kind!=Pause&&r.kind!=Tun;
+    }).mode!=Mode::Fault)bad++;
     // Missing pause rules must not reuse an interface identifier as a deadline.
     for(int tunMask=0;tunMask<4;tunMask++)for(int pauseMask=0;pauseMask<4;pauseMask++){
         auto r=readRules(false,[&](Rule it,UINT64* ctx){

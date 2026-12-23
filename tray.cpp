@@ -54,7 +54,7 @@ constexpr DWORD WINDOW_EX=WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST;
 constexpr UINT SHOW=WM_APP+5,IPDONE=WM_APP+6,REPORT=WM_APP+7;
 constexpr DWORD white=0xfff4f8fe,muted=0xffa0afc3,blue=0xff87b4ff,green=0xff58deb1,amber=0xffffbd68,red=0xffff8889;
 enum Action {None,Primary,CheckIP,More,Pause,Validate,Recover,Exit,Refresh,History,Tools,Open,Drops,Copy4,Copy6,Mask,
-             Back,Previous,Next,Confirm,Notice,Waiting,Quit,Start,Resume,Stop,Local4,Local6,Versions,Install};
+             Back,Previous,Next,Confirm,Notice,Waiting,Quit,Start,Resume,Stop,Local4,Local6,Versions,Install,OpenVerge};
 HWND win=nullptr;
 constexpr UINT UPDATE_DONE=WM_APP+12;
 updates::Release releaseInfo;
@@ -146,7 +146,7 @@ Health health(){
     case Mode::Paused:return Health::Paused;
     case Mode::On:
         if(monitorMissing)return Health::Stopped;
-        return net.ready()&&state.luid==net.luid?Health::Ready:Health::Waiting;
+        return net.ready()&&state.luid==net.luid&&state.client==net.client?Health::Ready:Health::Waiting;
     case Mode::Fault:return Health::Fault;
     default:return Health::Unknown;
     }
@@ -155,7 +155,8 @@ struct Summary {wstring heading,desc,action;DWORD color;};
 Summary summary(){
     switch(health()){
         case Health::Off:
-            if(!net.ready())return {L"保护未开启",net.pid?L"请检查 FlClash 的虚拟网卡设置":L"请先打开 FlClash 并连接",L"重新检查",neutral};
+            if(net.conflict)return {L"保护未开启",L"请只保留一个代理核心接管双栈路由",L"重新检查",amber};
+            if(!net.ready())return {L"保护未开启",net.pid?L"请检查虚拟网卡和 IPv4、IPv6 路由":L"请先启动代理并开启虚拟网卡",L"重新检查",neutral};
             return {L"保护未开启",L"开启后，代理掉线时会阻止应用直接上网",L"开启保护",neutral};
         case Health::Trial:return {L"正在试用保护",L"请打开常用网页，能上网就点「保留保护」",L"查看试用说明",amber};
         case Health::Paused:{
@@ -163,17 +164,23 @@ Summary summary(){
             wchar_t txt[80];swprintf_s(txt,L"%02llu:%02llu 后恢复，现在允许直接联网",s/60,s%60);
             return {L"保护已暂停",txt,L"立即恢复保护",amber};}
         case Health::Ready:return {L"保护已开启",L"电脑重启后，记得重新开启保护",L"关闭保护",green};
-        case Health::Waiting:return {L"等待代理连接",L"保护仍在，请重新连接 FlClash",L"重新检查",amber};
+        case Health::Waiting:return {L"等待代理连接",net.conflict?L"请只保留一个代理核心接管双栈路由":L"保护仍在，请检查代理连接",L"重新检查",amber};
         case Health::Stopped:return {L"后台监测已停止",L"保护规则仍在，请恢复监测",L"恢复监测",red};
         case Health::Fault:return {L"保护异常",L"请先解除残留限制，再重新开启保护",L"解除网络限制",red};
         default:return {L"无法确认保护状态",L"请重新检查，或在「更多」中查看详情",L"重新检查",red};
     }
 }
 wstring connection(){
+    if(net.conflict)return L"路由冲突";
     if(!net.pid)return L"未启动";
     if(!net.luid)return L"未连接";
     if(!net.ready())return L"连接不完整";
     return L"已就绪";
+}
+wstring clientStatus(){
+    if(net.conflict)return L"代理冲突";
+    if(!net.pid&&state.mode==Mode::Off)return L"代理未启动";
+    return wstring(clientName(net.pid?net.client:state.client))+L" "+connection();
 }
 enum class Test {NotRun,Online,Partial,Failed};
 Test result=Test::NotRun;
@@ -192,7 +199,7 @@ struct View {
     State rules;Net path;Health condition;bool more;int screen,choice;
     bool operator==(const View& v)const{
         return rules==v.rules&&condition==v.condition&&more==v.more&&screen==v.screen&&choice==v.choice&&path.luid==v.path.luid&&
-               path.pid==v.path.pid&&path.v4==v.path.v4&&path.v6==v.path.v6;
+               path.pid==v.path.pid&&path.v4==v.path.v4&&path.v6==v.path.v6&&path.client==v.path.client&&path.conflict==v.path.conflict;
     }
 };
 View view(){return {state,net,health(),expanded,page,confirmAction};}
@@ -247,7 +254,9 @@ std::vector<Entry> entries(){
         list.push_back({History,L"最近状态"});
         return list;
     }
-    list.push_back({Open,net.pid?L"打开 FlClash":L"启动 FlClash"});
+    auto active=net.pid||state.mode==Mode::Off?net.client:state.client;
+    if(active==Client::Fl||(!net.pid&&installed(Client::Fl)))list.push_back({Open,L"打开 FlClash"});
+    if(active!=Client::Fl||(!net.pid&&installed(Client::Verge)))list.push_back({OpenVerge,L"打开 Clash Verge"});
     list.push_back({Mask,masked?L"显示 IP 地址":L"隐藏 IP 地址"});
     if(state.mode==Mode::On)list.push_back({Pause,L"暂停保护 10 分钟"});
     if(state.mode==Mode::Trial||state.mode==Mode::On||state.mode==Mode::Paused)
@@ -287,7 +296,7 @@ wchar_t itemSymbol(int id){
     switch(id){
     case Pause:return 0xe769;
     case Validate:return 0xea18;
-    case Open:return 0xe8a7;
+    case Open:case OpenVerge:return 0xe8a7;
     case Mask:return masked?0xe7b3:0xed1a;
     case Tools:return 0xe713;
     case Versions:return 0xe895;
@@ -312,7 +321,7 @@ void renderMore(Graphics& g){
         if(hover==item.id)roundRect(g,8,y+1,328,h-2,5,highlight());
         glyph(g,itemSymbol(item.id),27,y+h*.5f,16,panelInk(item.id==Recover?amber:muted));
         text(g,item.name,51,y,268,h,14,panelInk(white));
-        if(item.id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v1.6.1",182,y,132,h,12,panelInk(blue),false,2);
+        if(item.id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v1.7.0",182,y,132,h,12,panelInk(blue),false,2);
     }
 }
 
@@ -328,7 +337,7 @@ void renderPage(Graphics& g){
         renderMore(g);
         auto statusRow=[&](int y,const wchar_t* label,bool via){
             text(g,label,20,float(y),116,26,12,panelInk(muted));
-            text(g,via?L"通过 FlClash":L"未检测到代理路由",126,float(y),198,26,12,panelInk(via?green:amber),false,2);
+            text(g,via?wstring(L"通过 ")+clientName(net.client):L"未检测到代理路由",126,float(y),198,26,12,panelInk(via?green:amber),false,2);
         };
         roundRect(g,14,171,316,.5f,.25f,divider());
         statusRow(181,L"IPv4 路由",net.v4);statusRow(209,L"IPv6 路由",net.v6);
@@ -382,7 +391,7 @@ void render(Graphics& g,float factor){
     auto hot=[](int id){return hover==id;};
     glyph(g,s.color==green?0xe73e:0xea18,28,28,23,panelInk(s.color));
     text(g,s.heading,49,5,160,26,15.5f,panelInk(white),true);
-    text(g,L"FlClash "+connection(),181,5,146,26,12,panelInk(net.ready()?green:amber),false,2);
+    text(g,clientStatus(),174,5,153,26,12,panelInk(net.ready()?green:amber),false,2);
     text(g,GetTickCount64()<hintUntil?L"状态刚刚变化，请重新选择":s.desc,49,29,283,23,12,panelInk(muted));
     for(float y:{60.f,171.f}){
         roundRect(g,15,y,314,104,8,divider());
@@ -505,7 +514,7 @@ void refresh(bool initial=false){
     if(initial||change||expire){
         if(initial||change){
             ++revision;
-            record(summary().heading+L" · FlClash "+connection());
+            record(summary().heading+L" · "+clientStatus());
         }
         resultAt=0;last={};result=Test::NotRun;copied=None;
     }
@@ -704,7 +713,7 @@ void ask(const wstring& title,const wstring& description,int command,const wstri
 void offer(){
     if(!updates::newer(releaseInfo)){
         if(releaseInfo.version.empty())note(L"检查更新失败",L"无法连接 GitHub 或更新签名无效，已保留当前版本。");
-        else note(L"已是最新版本",L"FlClash Guard 1.6.1\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
+        else note(L"已是最新版本",L"FlClash Guard 1.7.0\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
     }else if(state.mode!=Mode::Off)
         note(L"发现新版 "+releaseInfo.label(),L"保护开启或状态不明时暂不安装。稍后可从「更多」安装，新版不会主动关闭保护。");
     else ask(L"发现新版 "+releaseInfo.label(),L"从 GitHub 下载新版，验证文件后自动重启 Guard。当前版本会在程序目录保留备份。",Install,L"安装并重启");
@@ -772,11 +781,11 @@ void action(int id){
     }
     if(id==Tools){insideTools=true;navigate(Tools);return;}
     if(id==Mask){masked=!masked;expanded=false;copied=None;navigate(None);ensureHomeIP();return;}
-    if(id==Open){
-        auto path=coreFile();path.resize(path.find_last_of(L'\\')+1);
-        auto app=path+L"FlClash.exe";
+    if(id==Open||id==OpenVerge){
+        auto client=id==Open?Client::Fl:Client::Verge;
+        auto path=clientDir(client),app=clientFile(client);
         if(reinterpret_cast<INT_PTR>(ShellExecuteW(win,L"open",app.c_str(),nullptr,path.c_str(),SW_SHOWNORMAL))>32)hidePanel();
-        else note(L"无法打开 FlClash",L"请检查 FlClash 是否仍安装在原来的位置。");
+        else note(wstring(L"无法打开 ")+clientName(client),L"请检查客户端是否安装在系统 Program Files 目录下。");
         return;
     }
     if(id==History){
@@ -793,13 +802,13 @@ void action(int id){
         case Primary:
             switch(health()){
             case Health::Off:
-                if(!net.ready())note(L"请先连接 FlClash",!net.pid?L"请先打开 FlClash 并连接节点。":L"请在 FlClash 中打开虚拟网卡（TUN），然后重新连接。");
-                else ask(L"开启保护？",L"保护会影响整台电脑。FlClash 断开时，应用可能无法联网。\n\n先试用 60 秒。请打开常用网页，能上网再选「保留保护」。不确认会自动撤销。",Start,L"试用 60 秒");
+                if(!net.ready())note(L"请检查代理连接",net.conflict?L"请只运行一个代理核心，确保 IPv4 和 IPv6 由同一张虚拟网卡接管。":!net.pid?L"请打开 FlClash 或 Clash Verge 并连接节点。":L"请开启虚拟网卡（TUN）和 IPv6，确认双栈路由均通过代理。");
+                else ask(L"开启保护？",wstring(L"当前使用 ")+clientName(net.client)+L"。代理断开时，整台电脑的应用可能无法联网。\n\n先试用 60 秒。请打开常用网页，能上网再选「保留保护」。不确认会自动撤销。",Start,L"试用 60 秒");
                 return;
-            case Health::Waiting:note(L"等待代理连接",L"请重新连接 FlClash。若仍无法上网，可在「更多」中选择「紧急恢复网络」，这会关闭保护。");return;
+            case Health::Waiting:note(L"等待代理连接",L"请只开启一个代理的虚拟网卡。若仍无法上网，可在「更多」中选择「紧急恢复网络」，这会关闭保护。");return;
             case Health::Unknown:note(L"无法确认保护状态",L"请在「更多 → 保护工具」查看错误信息。");return;
             case Health::Trial:note(L"正在试用保护",L"请打开常用网页。能正常上网就在倒计时窗口选择「保留保护」。不确认会自动撤销。");return;
-            case Health::Ready:ask(L"关闭保护？",L"关闭后，即使 FlClash 断开，应用也可以直接上网。",Stop,L"关闭保护");return;
+            case Health::Ready:ask(L"关闭保护？",L"关闭后，即使代理断开，应用也可以直接上网。",Stop,L"关闭保护");return;
             case Health::Paused:id=Resume;break;
             case Health::Stopped:id=Refresh;break;
             case Health::Fault:id=Recover;break;
@@ -810,7 +819,7 @@ void action(int id){
             ask(L"退出 Guard？",state.mode==Mode::Off?L"左下角的网速显示会关闭。可从桌面重新打开，下次登录也会启动。":L"退出显示不会解除已保留的保护。可从桌面重新打开，或紧急恢复网络。",Quit,L"退出 Guard");return;
         case Validate:ask(L"检查能否开启保护",L"Windows 会请求管理员授权。检查完成后自动撤销测试规则，不会开启保护，也不会断网。",Validate,L"开始检查");return;
         case Pause:ask(L"暂停保护 10 分钟？",L"这段时间内应用可以直接上网。倒计时结束或关闭倒计时窗口时，保护自动恢复。",Pause,L"暂停 10 分钟");return;
-        case Refresh:ask(L"重新识别网卡",L"重新检查 FlClash 的虚拟网卡并更新保护规则。需要 Windows 管理员授权。",Refresh,L"重新识别");return;
+        case Refresh:ask(L"重新识别网卡",L"重新检查当前代理和虚拟网卡，更新保护规则。需要 Windows 管理员授权。",Refresh,L"重新识别");return;
         case Drops:ask(L"拦截记录",L"读取 Windows 最近 15 分钟内与当前保护规则匹配的记录。需要管理员授权。",Drops,L"读取记录");return;
         default:break;
         }
@@ -942,6 +951,15 @@ int diagnostics(bool probe){
     sprintf_s(buf,"policy_errors=%d mode=%d wfp=0x%08lX tun=%lu core=%lu v4=%d v6=%d elevated=%d\n",
         test,int(s.mode),s.error,n.index,n.pid,n.v4,n.v6,elevated());
     DWORD bytes;WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
+    for(auto c:clients){
+        FWP_BYTE_BLOB* app=nullptr;
+        auto rc=FwpmGetAppIdFromFileName0(coreFile(c).c_str(),&app);
+        sprintf_s(buf,"client=%s installed=%d appid=%d selected=%d ready=%d conflict=%d\n",
+            c==Client::Fl?"FlClash":c==Client::Verge?"Verge":"VergeAlpha",installed(c),!rc&&app&&app->size,
+            n.pid&&n.client==c,n.ready()&&n.client==c,n.conflict);
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
+        if(app)FwpmFreeMemory0(reinterpret_cast<void**>(&app));
+    }
     if(probe){
         auto v4=egress::get(false).ip,v6=egress::get(true).ip;IN6_ADDR a={};
         bool ok4=InetPtonW(AF_INET,v4.c_str(),&a)==1,ok6=InetPtonW(AF_INET6,v6.c_str(),&a)==1;
@@ -1102,6 +1120,15 @@ int tray(bool show){
         last={L"192.0.2.1",trace6.ip,1,trace4.region,trace6.region,"SG","JP"};
         resultAt=GetTickCount64();
         pages=pages&&!expanded&&target(180,82)==Copy4&&target(180,132)==Copy6&&target(180,195)==Local4&&target(180,246)==Local6&&previewImage(false,L"build\\home.png")==0&&flags;
+        auto originalNet=net;auto originalState=state;
+        net={456,45,4,true,true,Client::Verge};state={Mode::Off};
+        pages=pages&&clientStatus()==L"Clash Verge 已就绪"&&entries().front().id==OpenVerge&&
+              previewImage(false,L"build\\verge.png")==0;
+        state={Mode::On,456};monitorMissing=false;
+        pages=pages&&health()==Health::Waiting;
+        state.client=Client::Verge;
+        pages=pages&&health()==Health::Ready;
+        net=originalNet;state=originalState;
         action(More);action(Mask);
         pages=pages&&masked&&target(180,82)==None&&target(180,132)==None&&target(180,195)==None&&target(180,246)==None&&previewImage(false,L"build\\masked.png")==0;
         action(More);action(Mask);
