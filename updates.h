@@ -1,3 +1,4 @@
+#include "version.h"
 #pragma once
 #include "guard.h"
 #include "release_key.h"
@@ -5,7 +6,7 @@
 #pragma comment(lib,"bcrypt.lib")
 
 namespace updates {
-constexpr char current[]="1.7.0";
+constexpr char current[]=GUARD_VERSION_TEXT;
 constexpr wchar_t repo[]=L"/gaojiefengxswhuhit/FlClashGuard/releases/";
 constexpr DWORD limit=12*1024*1024;
 using Bytes=std::vector<BYTE>;

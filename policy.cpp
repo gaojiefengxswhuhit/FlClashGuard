@@ -1,4 +1,7 @@
 #include "guard.h"
+#ifndef GUARD_LOGIN_ONLY
+#include "login_task.h"
+#endif
 
 namespace {
 // A panel request can return text only to the original instance of this executable.
@@ -369,7 +372,7 @@ bool countdown(Countdown c){
     cfg.pszWindowTitle=TITLE;cfg.pszMainIcon=TD_SHIELD_ICON;
     cfg.pszMainInstruction=c.trial?L"先试一下能不能上网":L"已暂停保护 10 分钟";
     cfg.pszContent=c.trial?
-        L"请打开常用网页。能上网就点「保留保护」，打不开就点「撤销试用」。\n\n保留后，退出代理会限制联网。重启电脑后需重新开启保护。":
+        L"请打开常用网页。能上网就点「保留保护」，打不开就点「撤销试用」。\n\n保留后，退出代理会限制联网。登录自动保护可在「更多」中单独设置。":
         L"应用现在可以直接联网。关闭这个窗口即可提前恢复保护。";
     cfg.pszFooter=L"倒计时";cfg.cButtons=c.trial?2:1;cfg.pButtons=choices+(c.trial?0:1);
     cfg.nDefaultButton=IDCANCEL;cfg.pfCallback=tick;cfg.lpCallbackData=(LONG_PTR)&c;
@@ -432,6 +435,16 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
     panelPid=trayPid;panelRequest=request;
     try{
         if(arg==L"--arm")start();
+#ifndef GUARD_LOGIN_ONLY
+        else if(arg==L"--login-on"||arg==L"--login-off"){
+            if(!panelWindow())return ERROR_INVALID_WINDOW_HANDLE;
+            bool enable=arg==L"--login-on";
+            login_task::configure(enable,panelPid);
+            sendResult(enable?L"已开启登录自动保护":L"已关闭登录自动保护",
+                enable?L"下次登录后，代理接管双栈路由时会自动开启保护。当前保护状态不变。":
+                       L"下次登录不会自动开启保护。当前保护状态不变。");
+        }
+#endif
         else if(arg==L"--validate")validate();
         else if(arg==L"--drops")drops();
         else if(arg==L"--pause")pauseGuard();
@@ -457,6 +470,7 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
         }else return 2;
         return 0;
     }catch(const Error& x){
+        if(arg==L"--login-on"||arg==L"--login-off"){sendResult(L"登录设置未完成",explain(x));return int(x.code);}
         auto text=explain(x)+(arg==L"--validate"?L"\n预检未提交规则。":L"\n请点击左下角网速检查保护状态。如仍受限，可使用紧急恢复或重启电脑。");
         report(L"操作失败",text,true);return static_cast<int>(x.code);
     }

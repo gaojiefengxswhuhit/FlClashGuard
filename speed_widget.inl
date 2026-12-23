@@ -11,6 +11,10 @@ void drawMeter(Graphics& g,float ratio,const meter::Rate& rate,bool light,bool h
     auto color=light&&s.color==neutral?0xff536376:s.color;
     if(light&&s.color==green)color=0xff008662;
     shield(g,4,11,17,color,s.color==green);
+    if(alertBadge()){
+        SolidBrush dot(Color(light?0xffac4502:0xffffbe59));
+        g.FillEllipse(&dot,15.f,9.f,7.f,7.f);
+    }
     if(GetTickCount64()<noticeUntil){
         text(g,meterNotice,23,1,87,20,12,light?0xff17202b:white,true,1);
         text(g,L"点击查看",23,20,87,17,11,light?0xff294b69:meterWarning?amber:green,false,1);

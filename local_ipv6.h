@@ -3,7 +3,7 @@
 #include "exit_ip.h"
 
 namespace native6 {
-enum Status {NoAdapter,NoIP,HasIP,Online,Unreachable,Missing,Stale,Skipped,Guarded};
+enum Status {NoAdapter,NoIP,HasIP,Online,Unreachable,Missing,Stale,Skipped};
 struct Result{
     Status state=NoAdapter;
     wstring time;
@@ -13,13 +13,16 @@ struct Result{
         case NoAdapter:return L"网卡未连接";
         case NoIP:return L"无公网地址";
         case HasIP:return L"有地址，未探测";
-        case Online:return L"可用";
-        case Unreachable:return L"探测失败";
+        case Online:return L"成功";
+        case Unreachable:return L"失败";
         case Missing:return L"等待采样";
         case Stale:return L"采样已过期";
         case Skipped:return L"未探测";
-        default:return L"保护限制直连";
         }
+        return L"未知";
+    }
+    bool showCaution(Mode mode)const{
+        return state==Unreachable&&(mode==Mode::On||mode==Mode::Trial);
     }
 };
 struct Addresses {
@@ -82,7 +85,7 @@ inline std::string tail(const wstring& path){
     if(line.compare(0,3,"\xef\xbb\xbf")==0)line.erase(0,3);
     return line;
 }
-inline Result parse(const std::string& s,ULONGLONG now,bool protectedMode){
+inline Result parse(const std::string& s,ULONGLONG now){
     Result r{Missing};SYSTEMTIME t={},utc={};FILETIME f={};
     if(s.size()<23||s[20]!=']'||s[21]!=' '||
         sscanf_s(s.c_str(),"[%4hu-%2hu-%2hu %2hu:%2hu:%2hu]",&t.wYear,&t.wMonth,&t.wDay,&t.wHour,&t.wMinute,&t.wSecond)!=6||
@@ -94,13 +97,17 @@ inline Result parse(const std::string& s,ULONGLONG now,bool protectedMode){
     else if(status=="SKIP")r.state=Skipped;
     else if(status=="NO_ADDR")r.state=NoIP;
     else if(status=="UP"||status=="DOWN"){
-        r.state=protectedMode?Guarded:status=="UP"?Online:Unreachable;
-        if(s.find("=ping")!=std::string::npos)r.method=L"Ping";
-        else if(s.find("=https")!=std::string::npos)r.method=L"HTTPS";
+        r.state=status=="UP"?Online:Unreachable;
+        auto start=s.find(" probes=");
+        if(start!=std::string::npos){
+            if(r.state==Unreachable&&s.find("=failed",start)!=std::string::npos)r.method=L"Ping 和 HTTPS";
+            else if(s.find("=ping",start)!=std::string::npos)r.method=L"Ping";
+            else if(s.find("=https",start)!=std::string::npos)r.method=L"HTTPS";
+        }
     }
     return r;
 }
-inline Result read(bool protectedMode,const Addresses& addrs){
+inline Result read(const Addresses& addrs){
     auto fallback=addrs.name.empty()?NoAdapter:addrs.v6.empty()?NoIP:HasIP;
     if(addrs.name!=L"Wi-Fi")return {fallback};
     wchar_t base[MAX_PATH]={};auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH);
@@ -111,8 +118,22 @@ inline Result read(bool protectedMode,const Addresses& addrs){
     if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,config.c_str(),-1,name,1024))return {Missing};
     FILETIME f={};GetSystemTimeAsFileTime(&f);ULARGE_INTEGER stamp={};
     stamp.LowPart=f.dwLowDateTime;stamp.HighPart=f.dwHighDateTime;
-    auto r=parse(tail(name),stamp.QuadPart,protectedMode);
-    if(r.state==Online&&fallback!=HasIP)return {fallback};
-    return r;
+    return parse(tail(name),stamp.QuadPart);
+}
+inline bool tests(){
+    const std::string prefix="[2026-12-23 17:20:08] ";
+    SYSTEMTIME local={2026,12,0,23,17,20,8,0},utc={};FILETIME f={};
+    if(!TzSpecificLocalTimeToSystemTime(nullptr,&local,&utc)||!SystemTimeToFileTime(&utc,&f))return false;
+    ULARGE_INTEGER stamp={};stamp.LowPart=f.dwLowDateTime;stamp.HighPart=f.dwHighDateTime;
+    auto now=stamp.QuadPart;
+    auto down=parse(prefix+"DOWN addr=1 route=True probes=Dhcp=failed",now);
+    auto up=parse(prefix+"UP probes=Random=failed,Dhcp=https",now);
+    return down.state==Unreachable&&down.time==L"17:20:08"&&down.method==L"Ping 和 HTTPS"&&
+        down.showCaution(Mode::On)&&down.showCaution(Mode::Trial)&&!down.showCaution(Mode::Off)&&
+        !down.showCaution(Mode::Paused)&&!down.showCaution(Mode::Unknown)&&
+        up.state==Online&&up.method==L"HTTPS"&&!up.showCaution(Mode::On)&&
+        parse(prefix+"UP probes=Random=ping",now).method==L"Ping"&&
+        parse(prefix+"NO_ADDR",now).state==NoIP&&parse(prefix+"SKIP reason=other_network",now).state==Skipped&&
+        parse(prefix+"DOWN",now+1560000000ULL).state==Stale&&parse("",now).state==Missing;
 }
 }
