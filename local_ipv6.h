@@ -53,7 +53,7 @@ inline Addresses addresses(){
                     auto& ip=reinterpret_cast<SOCKADDR_IN6*>(sa)->sin6_addr;
                     if((ip.u.Byte[0]&0xe0)!=0x20)continue;
                     if(candidate.v6.empty()||p->SuffixOrigin==IpSuffixOriginRandom)
-                        candidate.v6=egress::expanded(ip);
+                        candidate.v6=egress::compact(ip);
                 }
             }
             int score=(a->FirstGatewayAddress?4:0)+(!candidate.v4.empty()?2:0)+(!candidate.v6.empty()?1:0);

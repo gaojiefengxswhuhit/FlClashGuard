@@ -312,7 +312,7 @@ void renderMore(Graphics& g){
         if(hover==item.id)roundRect(g,8,y+1,328,h-2,5,highlight());
         glyph(g,itemSymbol(item.id),27,y+h*.5f,16,panelInk(item.id==Recover?amber:muted));
         text(g,item.name,51,y,268,h,14,panelInk(white));
-        if(item.id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v1.6.0",182,y,132,h,12,panelInk(blue),false,2);
+        if(item.id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v1.6.1",182,y,132,h,12,panelInk(blue),false,2);
     }
 }
 
@@ -704,7 +704,7 @@ void ask(const wstring& title,const wstring& description,int command,const wstri
 void offer(){
     if(!updates::newer(releaseInfo)){
         if(releaseInfo.version.empty())note(L"检查更新失败",L"无法连接 GitHub 或更新签名无效，已保留当前版本。");
-        else note(L"已是最新版本",L"FlClash Guard 1.6.0\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
+        else note(L"已是最新版本",L"FlClash Guard 1.6.1\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
     }else if(state.mode!=Mode::Off)
         note(L"发现新版 "+releaseInfo.label(),L"保护开启或状态不明时暂不安装。稍后可从「更多」安装，新版不会主动关闭保护。");
     else ask(L"发现新版 "+releaseInfo.label(),L"从 GitHub 下载新版，验证文件后自动重启 Guard。当前版本会在程序目录保留备份。",Install,L"安装并重启");
@@ -861,7 +861,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case SHOW:showPanel();return 0;
     case WM_COPYDATA:return receiveResult(reinterpret_cast<const COPYDATASTRUCT*>(lp));
     case REPORT:
-        if(wp==5)return (!localIPs.v4.empty()?1:0)|(localIPs.v6.size()==39?2:0)|(last.v6.size()==39?4:0)|
+        if(wp==5)return (!localIPs.v4.empty()?1:0)|(egress::canonical(localIPs.v6)?2:0)|(egress::canonical(last.v6)?4:0)|
             (!native.time.empty()?8:0)|(!releaseInfo.version.empty()?16:0)|(updates::newer(releaseInfo)?32:0)|
             (!localPlaces.v4.code.empty()?64:0)|(!localPlaces.v6.code.empty()?128:0)|(localPlaces.v4.shared?256:0);
         if(wp==4)return (busy?1:0)|(!last.v4.empty()?2:0)|(!last.v6.empty()?4:0)|
@@ -999,7 +999,12 @@ int tray(bool show){
         auto trace4=egress::parse("ip=192.0.2.1\r\ncolo=HKX\r\nloc=SG\r\n",false);
         auto trace6=egress::parse("loc=JP\nip=2001:db8::1\n",true);
         bool geo=trace4.ip==L"192.0.2.1"&&!trace4.region.empty()&&!trace6.region.empty()&&trace6.code=="JP"&&
-            trace6.ip==L"2001:0db8:0000:0000:0000:0000:0000:0001"&&
+            trace6.ip==L"2001:db8::1"&&
+            egress::parse("2001:0DB8:0000:0000:0000:0000:0000:0001",true,true).ip==trace6.ip&&
+            egress::parse("1:0:0:2:0:0:3:4",true,true).ip==L"1::2:0:0:3:4"&&
+            egress::parse("1:0:0:2:3:0:0:0",true,true).ip==L"1:0:0:2:3::"&&
+            egress::canonical(L"::")&&egress::canonical(L"::1")&&egress::canonical(L"2001:db8::")&&
+            egress::canonical(L"1:2:3:0:4:5:6:7")&&!egress::canonical(L"1:2:3::4:5:6:7")&&
             egress::parse("ip=2001:db8::1\nloc=JP",false).ip.empty()&&
             egress::parse("ip=192.0.2.1\nloc=XX",false).region.empty()&&
             egress::parse("2001:db8::1\n",true,true).region.empty();
@@ -1016,7 +1021,7 @@ int tray(bool show){
         ok=ok&&offline::locate(L"192.168.1.1",L"").v4.code.empty()&&offline::format("bad").code.empty();
         auto probeSample=native6::read(false,currentNet);
         sprintf_s(line,"local4=%d local6=%d sample=%d probe_up=%d\n",validIP(currentNet.v4,AF_INET),
-            validIP(currentNet.v6,AF_INET6)&&currentNet.v6.size()==39,!probeSample.time.empty(),probeSample.state==native6::Online);
+            validIP(currentNet.v6,AF_INET6)&&egress::canonical(currentNet.v6),!probeSample.time.empty(),probeSample.state==native6::Online);
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line,(DWORD)strlen(line),&bytes,nullptr);
         ok=ok&&geo&&updates::test(false)==0;
         auto saved=view();
@@ -1087,7 +1092,7 @@ int tray(bool show){
             action(Back);
             pages=pages&&page==None&&expanded;
         }
-        localIPs={L"192.168.1.25",L"2001:0db8:0012:3456:789a:bcde:f012:3456",L"Wi-Fi"};
+        localIPs={L"192.168.1.25",L"2001:db8:12:3456::25",L"Wi-Fi"};
         localPlaces.v6=offline::format("中国|浙江省|宁波市|0|CN");
         localPlaces.v4=localPlaces.v6;localPlaces.v4.shared=true;
         native={native6::Online,L"10:28:03",L"Ping"};
@@ -1206,7 +1211,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
                         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
                     }
                     if(SendMessageTimeoutW(running,REPORT,5,0,SMTO_ABORTIFHUNG,1000,&status)){
-                        sprintf_s(buf,"local4=%d local6_full=%d exit6_full=%d probe_sample=%d release_verified=%d newer=%d geo4=%d geo6=%d shared=%d\n",
+                        sprintf_s(buf,"local4=%d local6_compact=%d exit6_compact=%d probe_sample=%d release_verified=%d newer=%d geo4=%d geo6=%d shared=%d\n",
                             !!(status&1),!!(status&2),!!(status&4),!!(status&8),!!(status&16),!!(status&32),!!(status&64),!!(status&128),!!(status&256));
                         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
                     }

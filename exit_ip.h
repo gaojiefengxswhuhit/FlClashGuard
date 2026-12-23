@@ -40,11 +40,28 @@ inline wstring region(const std::string& code){
         return label;
     return key;
 }
-inline wstring expanded(const IN6_ADDR& bytes){
-    wchar_t normalized[INET6_ADDRSTRLEN]={};
-    for(int i=0;i<8;i++)
-        swprintf_s(normalized+5*i,INET6_ADDRSTRLEN-5*i,i==7?L"%04x":L"%04x:",unsigned(ntohs(bytes.u.Word[i])));
-    return normalized;
+inline wstring compact(const IN6_ADDR& bytes){
+    // RFC 5952: compress the first longest run of at least two zero fields.
+    int start=-1,count=1;
+    for(int i=0;i<8;){
+        if(bytes.u.Word[i]){++i;continue;}
+        int first=i;
+        while(i<8&&!bytes.u.Word[i])++i;
+        if(i-first>count){start=first;count=i-first;}
+    }
+    wstring result;
+    for(int i=0;i<8;){
+        if(i==start){result+=L"::";i+=count;continue;}
+        if(!result.empty()&&result.back()!=L':')result+=L':';
+        wchar_t field[5]={};
+        swprintf_s(field,L"%x",unsigned(ntohs(bytes.u.Word[i++])));
+        result+=field;
+    }
+    return result;
+}
+inline bool canonical(const wstring& value){
+    IN6_ADDR addr={};
+    return InetPtonW(AF_INET6,value.c_str(),&addr)==1&&compact(addr)==value;
 }
 inline Endpoint parse(const std::string& body,bool v6,bool plain=false){
     if(body.empty()||body.find('\0')!=std::string::npos)return {};
@@ -65,7 +82,7 @@ inline Endpoint parse(const std::string& body,bool v6,bool plain=false){
     wchar_t normalized[INET6_ADDRSTRLEN]={};
     if(!v6&&!InetNtopW(family,&bytes,normalized,INET6_ADDRSTRLEN))return {};
     auto country=region(loc);
-    return {v6?expanded(bytes):wstring(normalized),country,country.empty()?"":loc};
+    return {v6?compact(bytes):wstring(normalized),country,country.empty()?"":loc};
 }
 inline Endpoint get(bool v6){
     // Use the address and country from the same connection. Never geolocate
