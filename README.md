@@ -1,4 +1,4 @@
-# FlClash Guard · AI 应用 IP 防泄露与任务栏实时网速
+# Claude 等 AI 应用的真实 IP 泄露防护与任务栏实时网速显示
 
 FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网速，也可以配合 FlClash 或 Clash Verge Rev 开启断线保护。
 
