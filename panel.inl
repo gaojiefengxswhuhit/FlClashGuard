@@ -12,7 +12,7 @@ std::vector<Entry> entries(){
         return {{AutoProtect,L"登录保护说明",57,69,L"下次登录请手动开启保护"},
                 {Background,L"后台检查出口",127,69,L"保护和双栈就绪时，每 5 分钟一次"},
                 {TemplateCheck,L"FlClash 配置检查",197,69,L"仅适用 Ai / Proxies / Final 分组"},
-                {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",276,66,L"更新前会先征求确认"}};
+                {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",276,66,L"开发版 · 只接收 Beta 更新"}};
     }
     if(page==Tools){
         if(state.mode==Mode::Off)list.push_back({Validate,L"检查能否开启保护"});
@@ -105,7 +105,7 @@ void renderMore(Graphics& g){
         if(id==Settings&&updates::newer(releaseInfo))text(g,L"有更新",194,y,94,h,12,panelInk(blue),false,2);
         if(id==TemplateCheck)toggle(g,cy,templateCheck);
         if(id==Background)toggle(g,cy,lookup.backgroundEnabled);
-        if(id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v" GUARD_VERSION_W,192,y+7,122,26,12,panelInk(blue),false,2);
+        if(id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v" GUARD_VERSION_W,170,y+7,144,26,12,panelInk(blue),false,2);
     }
 }
 

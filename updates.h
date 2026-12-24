@@ -8,28 +8,38 @@
 namespace updates {
 constexpr char current[]=GUARD_VERSION_TEXT;
 constexpr wchar_t repo[]=L"/gaojiefengxswhuhit/FlClashGuard/releases/";
+constexpr wchar_t feedHost[]=L"raw.githubusercontent.com";
+constexpr wchar_t feedPath[]=L"/gaojiefengxswhuhit/FlClashGuard/beta/beta.txt";
 constexpr DWORD limit=12*1024*1024;
 using Bytes=std::vector<BYTE>;
-using Version=std::array<unsigned,3>;
+using Version=std::array<unsigned,4>;
 struct Release {
     std::string version;
     Bytes hash;
     wstring label()const{return wstring(version.begin(),version.end());}
 };
 inline Version parseVersion(const std::string& name){
+    // Only accept a canonical, signed X.Y.Z-beta.N. Stable tags cannot enter this channel.
+    const auto marker=name.find("-beta.");
+    if(marker==std::string::npos||marker>17)return {};
     Version value={};size_t start=0;
-    for(int i=0;i<3;i++){
-        auto dot=name.find('.',start);
-        if((i==2)!=(dot==std::string::npos))return {};
-        auto part=name.substr(start,dot-start);
+    for(int i=0;i<4;i++){
+        auto stop=i<2?name.find('.',start):i==2?marker:name.size();
+        if(stop==std::string::npos||stop<start||stop-start>5)return {};
+        auto part=name.substr(start,stop-start);
         if(part.empty()||part.size()>5||(part.size()>1&&part[0]=='0'))return {};
         for(auto c:part){
             if(c<'0'||c>'9')return {};
             value[i]=value[i]*10+(c-'0');
         }
-        start=dot+1;
+        if(value[i]>65535)return {};
+        start=stop+(i==2?6:1);
     }
-    return value;
+    return value[3]?value:Version{};
+}
+inline wstring assetPath(const Release& r){
+    if(parseVersion(r.version)==Version{})return {};
+    return wstring(repo)+L"download/v"+r.label()+L"/FlClashGuard-beta.exe";
 }
 inline bool newer(const Release& r){
     return parseVersion(r.version)>parseVersion(current);
@@ -57,7 +67,7 @@ inline Bytes decode(const std::string& s){
 // Fixed format, only the version and SHA-256 are signed. No remote command or URL.
 inline Release verify(const std::string& content){
     auto end=content.find('\n');
-    if(end<5||end>17||content.size()!=end+194||content[end+65]!='\n')return {};
+    if(end<12||end>28||content.size()!=end+194||content[end+65]!='\n')return {};
     auto tag=content.substr(0,end);
     if(parseVersion(tag)==Version{})return {};
     auto hash=decode(content.substr(end+1,64)),signature=decode(content.substr(end+66));
@@ -78,11 +88,11 @@ struct Internet {
     HINTERNET h;
     ~Internet(){if(h)WinHttpCloseHandle(h);}
 };
-inline std::string fetch(const wstring& path,DWORD bound){
+inline std::string fetch(const wchar_t* host,const wstring& path,DWORD bound){
     Internet session{WinHttpOpen(L"FlClashGuard-Update",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0)};
     if(!session.h)return {};
     WinHttpSetTimeouts(session.h,4000,6000,8000,10000);
-    Internet conn{WinHttpConnect(session.h,L"github.com",443,0)};
+    Internet conn{WinHttpConnect(session.h,host,443,0)};
     if(!conn.h)return {};
     Internet req{WinHttpOpenRequest(conn.h,L"GET",path.c_str(),nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH)};
     if(!req.h)return {};
@@ -102,11 +112,11 @@ inline std::string fetch(const wstring& path,DWORD bound){
     return {};
 }
 inline Release latest(){
-    return verify(fetch(wstring(repo)+L"latest/download/update.txt",512));
+    return verify(fetch(feedHost,feedPath,512));
 }
 inline std::string download(const Release& release){
     if(release.hash.size()!=32||parseVersion(release.version)==Version{})return {};
-    auto image=fetch(wstring(repo)+L"download/v"+release.label()+L"/FlClashGuard.exe",limit);
+    auto image=fetch(L"github.com",assetPath(release),limit);
     if(image.size()<2||image[0]!='M'||image[1]!='Z'||digest(image)!=release.hash)return {};
     return image;
 }
@@ -138,10 +148,16 @@ inline bool replace(const wstring& app,const Release& release,const std::string&
     return true;
 }
 inline int test(bool online){
-    bool ok=parseVersion("1.10.0")>parseVersion("1.9.9")&&parseVersion("1.1.4/..")==Version{}&&
-        parseVersion("2.1.0.1")==Version{}&&verify("invalid").version.empty();
+    bool ok=parseVersion(current)!=Version{}&&verify("invalid").version.empty()&&
+        parseVersion("1.10.0-beta.1")>parseVersion("1.9.9-beta.90")&&
+        parseVersion("1.8.5-beta.10")>parseVersion("1.8.5-beta.2")&&
+        !newer({current,{}})&&assetPath({"1.8.5",{}}).empty()&&
+        assetPath({"1.8.5-beta.2",{}})==wstring(repo)+L"download/v1.8.5-beta.2/FlClashGuard-beta.exe";
+    for(auto bad:{"1.8.4","2.0.0","2.1.0.1","1.8.5-rc.1","1.8.5-beta.0","1.8.5-beta.01",
+                  "1.2-beta.1","1.2.3-beta.","1.2.3-beta.65536","01.2.3-beta.1","1.2.3-beta.1/.."})
+        if(parseVersion(bad)!=Version{})return 1;
     if(online){
-        auto content=fetch(wstring(repo)+L"latest/download/update.txt",512);
+        auto content=fetch(feedHost,feedPath,512);
         auto r=verify(content);
         if(r.version.empty())return 2;
         auto bytes=download(r);

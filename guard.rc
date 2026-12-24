@@ -13,10 +13,10 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
-   VALUE "FileDescription", "FlClash Guard\0"
+   VALUE "FileDescription", "FlClash Guard Beta\0"
    VALUE "FileVersion", GUARD_VERSION_TEXT "\0"
    VALUE "InternalName", "FlClashGuard\0"
-   VALUE "OriginalFilename", "FlClashGuard.exe\0"
+   VALUE "OriginalFilename", "FlClashGuard-beta.exe\0"
    VALUE "ProductName", "FlClash Guard\0"
    VALUE "ProductVersion", GUARD_VERSION_TEXT "\0"
   END

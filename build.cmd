@@ -13,5 +13,5 @@ call vendor\libyaml\build.cmd
 if errorlevel 1 exit /b 1
 rc /nologo /fo build\guard.res guard.rc
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /permissive- /W4 /wd4201 /wd4458 /EHsc /utf-8 /O2 /MT /guard:cf /Fo:build\ tray.cpp policy.cpp build\guard.res build\yaml.lib /Fe:bin\FlClashGuard.exe /link /subsystem:windows /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT /GUARD:CF /manifest:embed /manifestinput:app.manifest user32.lib gdi32.lib gdiplus.lib ole32.lib shell32.lib comctl32.lib winhttp.lib ws2_32.lib fwpuclnt.lib iphlpapi.lib advapi32.lib dwmapi.lib uuid.lib
+cl /nologo /std:c++17 /permissive- /W4 /wd4201 /wd4458 /EHsc /utf-8 /O2 /MT /guard:cf /Fo:build\ tray.cpp policy.cpp build\guard.res build\yaml.lib /Fe:bin\FlClashGuard-beta.exe /link /subsystem:windows /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT /GUARD:CF /manifest:embed /manifestinput:app.manifest user32.lib gdi32.lib gdiplus.lib ole32.lib shell32.lib comctl32.lib winhttp.lib ws2_32.lib fwpuclnt.lib iphlpapi.lib advapi32.lib dwmapi.lib uuid.lib
 exit /b %errorlevel%

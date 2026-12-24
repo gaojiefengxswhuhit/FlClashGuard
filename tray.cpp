@@ -450,11 +450,11 @@ void ask(const wstring& title,const wstring& description,int command,const wstri
 }
 void offer(){
     if(!updates::newer(releaseInfo)){
-        if(releaseInfo.version.empty())note(L"检查更新失败",L"无法连接 GitHub 或更新签名无效，已保留当前版本。");
-        else note(L"已是最新版本",L"FlClash Guard " GUARD_VERSION_W L"\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
+        if(releaseInfo.version.empty())note(L"开发版检查失败",L"无法读取或验证 GitHub 开发版清单，已保留当前版本。");
+        else note(L"已是最新开发版",L"FlClash Guard " GUARD_VERSION_W L"\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
     }else if(state.mode!=Mode::Off)
-        note(L"发现新版 "+releaseInfo.label(),L"保护开启或状态不明时暂不安装。稍后可从「更多」安装，新版不会主动关闭保护。");
-    else ask(L"发现新版 "+releaseInfo.label(),L"从 GitHub 下载新版，验证文件后自动重启 Guard。当前版本会在程序目录保留备份。",Install,L"安装并重启");
+        note(L"发现开发版 "+releaseInfo.label(),L"保护开启或状态不明时暂不安装。稍后可从「更多」安装，新版不会主动关闭保护。");
+    else ask(L"发现开发版 "+releaseInfo.label(),L"从 GitHub 下载新版，验证文件后自动重启 Guard。当前版本会在程序目录保留备份。",Install,L"安装并重启");
 }
 void beginUpdate(bool install,bool manual){
     if(updatePending)return;
@@ -489,7 +489,7 @@ void finishUpdate(){
     }else{
         releaseInfo=std::move(checkedRelease);
         if(updateManual&&page==Versions)offer();
-        else if(updates::newer(releaseInfo))notify(L"发现新版本",false);
+        else if(updates::newer(releaseInfo))notify(L"发现新开发版",false);
     }
     InvalidateRect(win,nullptr,FALSE);
 }
@@ -525,6 +525,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case SHOW:showPanel();return 0;
     case WM_COPYDATA:return receiveResult(reinterpret_cast<const COPYDATASTRUCT*>(lp));
     case REPORT:
+        if(wp==10)return 0x42455441;
         if(wp==9)return 100+int(health());
         if(wp==8)return 100+int(profileWatch.status);
         if(wp==7)return (lookup.backgroundEnabled?1:0)|(aiSample.complete?2:0)|(unread?4:0)|
@@ -680,6 +681,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
                 }
                 DWORD_PTR left=0,right=0;
                 DWORD_PTR probes=0;
+                if(SendMessageTimeoutW(running,REPORT,10,0,SMTO_ABORTIFHUNG,1000,&probes)&&probes==0x42455441){
+                    sprintf_s(buf,"channel=beta\n");
+                    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
+                }
                 if(SendMessageTimeoutW(running,REPORT,9,0,SMTO_ABORTIFHUNG,1000,&probes)&&probes>=100){
                     sprintf_s(buf,"monitor_missing=%d retrying=%d protection_ready=%d\n",probes==100+int(Health::Stopped),probes==100+int(Health::Retrying),probes==100+int(Health::Ready));
                     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);

@@ -6,11 +6,11 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
 | --- | --- |
 | 使用 Claude 等 AI 应用时，限制绕过代理的新连接，降低真实公网 IP 暴露的风险。 | 在任务栏左下角实时显示上传和下载速度，点一下就能查看本地与出口 IP 和地区。 |
 
-[下载 Windows x64 版](https://github.com/gaojiefengxswhuhit/FlClashGuard/releases/latest/download/FlClashGuard.exe) · [版本说明与校验值](https://github.com/gaojiefengxswhuhit/FlClashGuard/releases/latest) · [快速上手](#使用) · [恢复网络](#恢复网络)
+**开发版通道（Beta）** · [预发布列表](https://github.com/gaojiefengxswhuhit/FlClashGuard/releases) · [正式版](https://github.com/gaojiefengxswhuhit/FlClashGuard/releases/latest) · [使用](#使用) · [恢复网络](#恢复网络)
 
-> **1.8.4 登录后请手动开启保护。** 开发测试中，Microsoft Defender 隔离了一个未公开的登录组件构建，原因尚未确认。本版不再包含登录组件。请勿还原隔离文件或添加安全排除项。
->
-> 如果曾开启登录自动保护，建议升级前在旧版「更多 → 设置」关闭。已经升级的用户可在 Windows 任务计划程序中核对并禁用自己的 `FlClashGuard-Logon-…` 任务。升级不会自动删除旧任务。网速显示仍可随登录启动。
+在标有 Pre-release 的发布页下载 **FlClashGuard-beta.exe**。Beta 只检查开发版，正式版只检查正式版。两个渠道共用设置和保护状态，同一时间只运行一个面板。切换时先退出原面板，再启动另一个渠道的程序。只退出面板不会解除已保留的保护。
+
+> 登录后请手动开启保护。此版不提供登录自动保护，也不删除旧版任务。若曾开启，可在任务计划程序中核对并禁用自己的 FlClashGuard-Logon 任务。不要恢复已隔离的旧组件。
 
 ## 为什么做这个工具
 
@@ -23,7 +23,7 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
   <img src="docs/meter-light.png" width="168" alt="任务栏网速示例，上行 1.0 MB/s，下行 11.0 MB/s">
 </picture>
 
-普通权限启动后即可查看网速，无需启动代理或开启保护。1.8.4 修复了按 Windows 键打开开始菜单时，任务栏遮住网速的问题。
+普通权限启动后即可查看网速，无需启动代理或开启保护。自 1.8.4 起修复了按 Windows 键打开开始菜单时，任务栏遮住网速的问题。
 
 - **上行 ↑** 显示上传速度，**下行 ↓** 显示下载速度。每秒刷新，自动切换 B/s、KB/s、MB/s 等单位。
 - **统计整台电脑的流量**。合计正在工作的 Wi-Fi 和有线物理网卡，排除 TUN 虚拟网卡，避免同一份流量被重复计算。数值包含其他应用的流量。
@@ -70,7 +70,7 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
 3. 如需保护，打开 FlClash 或 Clash Verge 的虚拟网卡模式（TUN），确认面板显示「已就绪」。可以先到「更多 → 网络诊断 → 检查能否开启保护」预检规则。
 4. 点「开启保护」并确认管理员授权。在 60 秒内打开常用网站，能正常联网再选「保留保护」。不确认会自动撤销。保护正常时，点「保护详情」可查看应用连接和最近提醒。
 
-适配底部居中、左侧小组件关闭的 Windows 11 主任务栏。全屏或检测到 TrafficMonitor 占位时会让出位置。看不到网速时用 `FlClashGuard.exe --show` 打开面板。若希望登录时显示网速，可将程序快捷方式放入自己的启动文件夹。
+适配底部居中、左侧小组件关闭的 Windows 11 主任务栏。全屏或检测到 TrafficMonitor 占位时会让出位置。看不到网速时用 `FlClashGuard-beta.exe --show` 打开面板。若希望登录时显示网速，可将程序快捷方式放入自己的启动文件夹。
 
 ### 更多 → 设置
 
@@ -82,7 +82,7 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
 ## 恢复网络
 
 1. 短时需要直连可选「更多 → 暂停保护 10 分钟」。希望直接上网时，先选「更多 → 关闭保护」，再退出代理。单独退出 Guard 面板会保留已确认的保护规则。
-2. 仍然无法联网时，选择「更多 → 紧急恢复网络」，或在程序目录运行 `.\FlClashGuard.exe --recover` 并确认管理员授权。此操作会解除 Guard 的规则。
+2. 仍然无法联网时，选择「更多 → 紧急恢复网络」，或在程序目录运行 `.\FlClashGuard-beta.exe --recover` 并确认管理员授权。此操作会解除 Guard 的规则。
 3. 重启 Windows 也会清除这些非持久规则。本版需要登录后手动开启保护。旧版遗留的计划任务可能再次开启保护，处理方法见页首。
 
 ## 范围
@@ -111,9 +111,9 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
 
 ## 更新与构建
 
-启动约 15 秒后、随后每 12 小时从 GitHub Releases 获取 update.txt。也可点「更多 → 设置 → 检查更新」。只有确认后才下载程序，检查内置公钥的 ECDSA P-256 签名和 EXE 的 SHA-256。保护未关闭或权限不合适时暂缓安装。成功替换后重启程序，旧版保留在原目录的 .bak 文件中。需要回退时先关闭保护并退出程序，再将备份恢复为原文件名。
+启动约 15 秒后、随后每 12 小时从 GitHub 的 beta 分支读取签名清单 `beta.txt`。只接受带 -beta.N 后缀的版本，按版本号和测试序号比较。清单不可用时保留当前版本，不向正式版查询。也可点「更多 → 设置 → 检查更新」。只有确认后才下载程序，检查内置公钥的 ECDSA P-256 签名和 EXE 的 SHA-256。保护未关闭或权限不合适时暂缓安装。成功替换后重启程序，旧版保留在原目录的 .bak 文件中。需要回退时先关闭保护并退出程序，再将备份恢复为原文件名。
 
-使用 Visual Studio 2022 的 C++ 桌面开发组件与 Windows SDK，运行 `build.cmd`。生成的文件是 `bin\FlClashGuard.exe`。在工程根目录运行 `--self-test`、`--ui-test` 可做离线检查，`--test-network` 会查询双栈出口，`--update-test` 会下载并验证最新发布文件，不执行安装。更新指向本项目，分叉项目发布前请更换更新源和公钥。
+使用 Visual Studio 2022 的 C++ 桌面开发组件与 Windows SDK，运行 `build.cmd`。生成的文件是 `bin\FlClashGuard-beta.exe`。在工程根目录运行 `--self-test`、`--ui-test` 可做离线检查，`--test-network` 会查询双栈出口，`--update-test` 会下载并验证开发版发布文件，不执行安装。更新指向本项目，分叉项目发布前请更换更新源和公钥。
 
 旗帜来自 [flag-icons 7.5.0](https://github.com/lipis/flag-icons)，使用 [MIT 许可](LICENSE-flags.txt)，本地内嵌，不联网加载。
 

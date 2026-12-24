@@ -13,6 +13,7 @@ int previewImage(bool online=false,const wchar_t* filename=nullptr){
 }
 int diagnostics(bool probe){
     auto s=inspect();auto n=network();int test=policyTests();
+    if(updates::test(false))++test;
     bool watchTests=alerts::tests();if(!watchTests)++test;
     bool profileTests=profile_check::tests();if(!profileTests)++test;
     bool cacheTests=ExitCache::tests();if(!cacheTests)++test;
@@ -187,6 +188,7 @@ int runPanelTests(){
     action(More);
     bool pages=page==More&&previewImage(false,L"build\\menu.png")==0;
     action(Settings);
+    templateCheck=false;
     pages=pages&&page==Settings&&target(298,160)==Background&&target(298,91)==AutoProtect;
     pages=pages&&target(298,225)==TemplateCheck&&target(298,307)==Versions;
     action(TemplateCheck);pages=pages&&templateCheck;
