@@ -19,6 +19,34 @@ void action(int id){
         else if(!smoke)refresh();
         InvalidateRect(win,nullptr,FALSE);return;
     }
+    if(id==Traffic){
+        selectedDate=traffic::today();trafficTab=0;navigate(Traffic);return;
+    }
+    if(page==Traffic&&id!=Back&&id!=More){
+        if(id==ImportHistory){
+            if(smoke)return;
+            if(book.blocked){note(L"无法导入",L"本机流量文件不可用，未覆盖原文件。");return;}
+            auto records=traffic::discover(traffic::today());
+            if(records.empty()){
+                note(L"未找到旧记录",L"可将 TrafficMonitor 的 history_traffic.dat 复制到用户目录下的 TrafficMonitor 文件夹，再重试。只导入昨天及以前分开记录上下行的日期。");return;
+            }
+            pendingHistory.clear();
+            for(auto& row:records)if(!book.days.count(row.first))pendingHistory.insert(row);
+            if(pendingHistory.empty()){note(L"记录已是最新",L"已有日期不会重复累计。");return;}
+            ask(L"导入 TrafficMonitor 记录？",L"找到 "+to_wstring(pendingHistory.size())+
+                L" 天可补充的记录。只导入昨天及以前的空缺日期，保留原文件。\n\n旧版可能选择不同网卡，历史流量仅供参考。",MergeHistory,L"导入");return;
+        }
+        if(id==GoToday){selectedDate=traffic::today();trafficTab=0;}
+        else if(id==Older||id==Later){
+            auto next=shifted(id==Older?-1:1);if(next)selectedDate=next;
+        }else if(id>=CalendarTab&&id<=YearTab)trafficTab=id-CalendarTab;
+        else if(id>ChooseDay&&id<=ChooseDay+31)selectedDate=selectedDate/100*100+id-ChooseDay;
+        else if(id>ChooseMonth&&id<=ChooseMonth+12){
+            int ym=selectedDate/10000*100+id-ChooseMonth;
+            selectedDate=std::min(traffic::today(),ym*100+traffic::length(ym));trafficTab=0;
+        }
+        InvalidateRect(win,nullptr,FALSE);return;
+    }
     if(id==Versions){
         if(updates::newer(releaseInfo))offer();
         else if(updatePending){updateManual=true;navigate(Versions);heading=L"正在检查更新";body=L"正在连接 GitHub…";}
@@ -111,6 +139,14 @@ void action(int id){
         if(id==Recover){ask(L"紧急恢复网络？",L"移除 FlClash Guard 的保护规则，允许应用直接上网。其他防火墙规则保持不变。",Recover,L"解除保护");return;}
     }
     switch(id){
+    case MergeHistory:{
+        if(smoke||pendingHistory.empty())return;
+        size_t previous=book.days.size();
+        if(book.merge(pendingHistory)){
+            note(L"导入完成",L"已补充 "+to_wstring(book.days.size()-previous)+L" 天的流量记录。点击日历可查看每天的来源。");
+        }else note(L"保存失败",L"没有修改旧记录，请检查本机可用空间和写入权限。");
+        pendingHistory.clear();return;
+    }
     case Quit:DestroyWindow(win);break;
     case Install:beginUpdate(true,true);break;
     case Start:case Pause:

@@ -119,12 +119,17 @@ void updateMeter(bool force=false){
         auto current=meter::read();
         if(!current.ports.empty()||!previousSpeed.at||current.at-previousSpeed.at>2500){
             speed=meter::delta(previousSpeed,current);
+            int day=traffic::today();
+            if(page==Traffic&&selectedDate==book.date&&book.date!=day)selectedDate=day;
+            book.sample(day,current.at,speed);
+            if(page==Traffic&&IsWindowVisible(win))InvalidateRect(win,nullptr,FALSE);
             previousSpeed=std::move(current);
         }
     }
     auto layout=meter::layout(other);
     RECT r={};float ratio=1;
     if(!freeLeft||!layout.bar||!ensureMeter(layout.bar)||!slot(layout,r,ratio)){
+        hideSpeedTip();meterHover=false;
         if(widget&&IsWindowVisible(widget))ShowWindow(widget,SW_HIDE);
         return;
     }
@@ -144,11 +149,17 @@ void updateMeter(bool force=false){
 LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+    case WM_TIMER:
+        if(wp==12){KillTimer(h,12);updateSpeedTip(true);}
+        return 0;
     case WM_MOUSEMOVE:case WM_MOUSELEAVE:{
         bool hot=msg==WM_MOUSEMOVE;
         if(hot!=meterHover){
             meterHover=hot;
-            if(hot){TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,h,0};TrackMouseEvent(&track);}
+            if(hot){
+                TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,h,0};TrackMouseEvent(&track);
+                if(!smoke&&!IsWindowVisible(win)){tipLoad={};tipLoad.read();SetTimer(h,12,380,nullptr);}
+            }else hideSpeedTip();
             RECT r={};if(GetWindowRect(h,&r)&&!IsRectEmpty(&r))drawLayer(r,(r.bottom-r.top)/40.f);
         }
         return 0;}
@@ -156,7 +167,7 @@ LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_LBUTTONUP)++leftClicks;else ++rightClicks;
         noticeUntil=0;showPanel(true);return 0;
     case WM_NCDESTROY:
-        if(h==widget){widget=nullptr;meterBar=nullptr;meterHover=meterChild=false;}
+        if(h==widget){hideSpeedTip();meterHover=false;widget=nullptr;meterBar=nullptr;meterHover=meterChild=false;}
         break;
     case WM_CLOSE:return 0;
     }

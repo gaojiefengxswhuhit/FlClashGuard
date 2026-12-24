@@ -6,10 +6,12 @@ struct Counters { UINT64 id,rx,tx; };
 struct Sample {
     ULONGLONG at=0;
     std::vector<Counters> ports;
+    unsigned kinds=0;
 };
 struct Rate {
     bool valid=false;
     double down=0,up=0;
+    UINT64 rx=0,tx=0;
 };
 inline Sample read(){
     Sample result{GetTickCount64(),{}};
@@ -19,6 +21,7 @@ inline Sample read(){
         auto &p=table->Table[i];
         if(!p.InterfaceAndOperStatusFlags.HardwareInterface||p.OperStatus!=IfOperStatusUp||
            (p.Type!=IF_TYPE_ETHERNET_CSMACD&&p.Type!=IF_TYPE_IEEE80211))continue;
+        result.kinds|=p.Type==IF_TYPE_IEEE80211?1:2;
         result.ports.push_back({p.InterfaceLuid.Value,p.InOctets,p.OutOctets});
     }
     FreeMibTable(table);
@@ -31,9 +34,10 @@ inline Rate delta(const Sample& old,const Sample& current){
     for(auto& n:current.ports)for(auto& p:old.ports){
         if(p.id!=n.id||n.rx<p.rx||n.tx<p.tx)continue;
         r.valid=true;
-        r.down+=(n.rx-p.rx)*1000.0/ms;
-        r.up+=(n.tx-p.tx)*1000.0/ms;
+        r.rx+=n.rx-p.rx;
+        r.tx+=n.tx-p.tx;
     }
+    r.down=r.rx*1000.0/ms;r.up=r.tx*1000.0/ms;
     return r;
 }
 inline wstring format(double bps){

@@ -24,6 +24,7 @@ std::vector<Entry> entries(){
         auto active=net.pid||state.mode==Mode::Off?net.client:state.client;
         if(active==Client::Fl||(!net.pid&&installed(Client::Fl)))list.push_back({Open,L"打开 FlClash"});
         if(active!=Client::Fl||(!net.pid&&installed(Client::Verge)))list.push_back({OpenVerge,L"打开 Clash Verge"});
+        list.push_back({Traffic,L"流量统计"});
         list.push_back({Settings,L"设置"});
         list.push_back({Tools,L"网络诊断"});
         if(state.mode==Mode::On)list.push_back({Pause,L"暂停保护 10 分钟"});
@@ -73,6 +74,7 @@ wchar_t itemSymbol(int id){
     case Validate:return 0xea18;
     case Open:case OpenVerge:return 0xe8a7;
     case Mask:return masked?0xe7b3:0xed1a;
+    case Traffic:return 0xe9d2;
     case Settings:return 0xe713;
     case Tools:return 0xe9d9;
     case TemplateCheck:return 0xe8a5;
@@ -91,6 +93,7 @@ void toggle(Graphics& g,float cy,bool on){
     if(!on)roundRect(g,275,cy-9,38,18,9,card());
     roundRect(g,on?298.f:278.f,cy-6,12,12,6,on?(lightPanel?white:0xff132331):panelInk(muted));
 }
+#include "traffic_panel.inl"
 void renderMore(Graphics& g){
     header(g,page==Tools?L"网络诊断":page==Settings?L"设置":L"更多");
     auto list=entries();
@@ -101,7 +104,7 @@ void renderMore(Graphics& g){
         glyph(g,itemSymbol(id),34,cy,15,panelInk(id==Recover?amber:muted));
         text(g,item.name,55,y+(item.description?7:0),239,item.description?26:h,13.5f,panelInk(white),item.description!=nullptr);
         if(item.description)text(g,item.description,55,y+33,216,24,11.5f,panelInk(muted));
-        if(id==Tools||id==Settings||id==AutoProtect)glyph(g,0xe76c,307,cy,11,panelInk(muted));
+        if(id==Traffic||id==Tools||id==Settings||id==AutoProtect)glyph(g,0xe76c,307,cy,11,panelInk(muted));
         if(id==Settings&&updates::newer(releaseInfo))text(g,L"有更新",194,y,94,h,12,panelInk(blue),false,2);
         if(id==TemplateCheck)toggle(g,cy,templateCheck);
         if(id==Background)toggle(g,cy,lookup.backgroundEnabled);
@@ -216,6 +219,7 @@ void render(Graphics& g,float factor){
     g.SetPageUnit(UnitPixel);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);g.ScaleTransform(factor,factor);
     painted=view();
+    if(page==Traffic){drawTraffic(g);return;}
     if(page==More||page==Settings){renderMore(g);return;}
     if(page!=None){renderPage(g);return;}
     auto s=summary();
@@ -296,6 +300,7 @@ void paintPanel(HDC dc,int width,int height,float density){
 }
 int hit(int px,int py){
     int x=int(px/scale),y=int(py/scale);
+    if(page==Traffic)return trafficHit(x,y);
     if(page==Alerts){
         if(x>=8&&x<46&&y>=4&&y<41)return Back;
         if(x<15||x>=329)return None;

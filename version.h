@@ -1,6 +1,6 @@
 #pragma once
-#define GUARD_VERSION 1,8,5,1
-#define GUARD_VERSION_TEXT "1.8.5-beta.1"
+#define GUARD_VERSION 1,8,5,2
+#define GUARD_VERSION_TEXT "1.8.5-beta.2"
 #define GUARD_WIDEN_TEXT(x) L##x
 #define GUARD_WIDEN(x) GUARD_WIDEN_TEXT(x)
 #define GUARD_VERSION_W GUARD_WIDEN(GUARD_VERSION_TEXT)
