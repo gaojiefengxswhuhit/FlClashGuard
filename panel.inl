@@ -9,10 +9,18 @@ struct Entry {
 std::vector<Entry> entries(){
     std::vector<Entry> list;
     if(page==Settings){
-        return {{AutoProtect,L"登录保护说明",57,69,L"下次登录请手动开启保护"},
-                {Background,L"后台检查出口",127,69,L"保护和双栈就绪时，每 5 分钟一次"},
-                {TemplateCheck,L"FlClash 配置检查",197,69,L"仅适用 Ai / Proxies / Final 分组"},
-                {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",276,66,L"开发版 · 只接收 Beta 更新"}};
+        return {{LaunchAtLogin,L"登录时启动 Guard",50,51,
+                    loginSetting==Setting::Other?L"同名启动项指向其他程序":
+                    loginSetting==Setting::Unavailable?L"无法读取启动项":L"自动启动任务栏面板"},
+                {AutoProtect,L"登录后自动保护",101,51,
+                    protectionAtLogin==LoginStatus::Unknown?L"无法确认，请检查任务计划程序":
+                    protectionAtLogin==LoginStatus::Missing?L"程序缺失，点击移除残留任务":
+                    protectionAtLogin==LoginStatus::Disabled?L"任务已停用，点击重新开启":
+                    protectionAtLogin==LoginStatus::On?L"代理双栈就绪后自动开启":L"首次需授权，之后自动开启"},
+                {ShowSpeed,L"显示网速",156,51,showSpeed?L"在任务栏显示上传和下载速度":L"仅显示盾牌，继续统计流量"},
+                {Background,L"后台检查出口",207,51,L"保护和双栈就绪时，每 5 分钟一次"},
+                {TemplateCheck,L"FlClash 配置检查",258,51,L"仅适用 Ai / Proxies / Final 分组"},
+                {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",313,49,L"开发版 · 只接收 Beta 更新"}};
     }
     if(page==Tools){
         if(state.mode==Mode::Off)list.push_back({Validate,L"检查能否开启保护"});
@@ -68,6 +76,8 @@ void header(Graphics& g,const wstring& title){
 wchar_t itemSymbol(int id){
     switch(id){
     case Pause:return 0xe769;
+    case LaunchAtLogin:return 0xe7e8;
+    case ShowSpeed:return 0xe9d2;
     case AutoProtect:return 0xea18;
     case Alerts:return 0xe7ba;
     case TurnOff:return 0xe7e8;
@@ -102,13 +112,16 @@ void renderMore(Graphics& g){
         auto id=item.id;
         roundRect(g,14,y,316,h-1,7,hover==id?highlight():card());
         glyph(g,itemSymbol(id),34,cy,15,panelInk(id==Recover?amber:muted));
-        text(g,item.name,55,y+(item.description?7:0),239,item.description?26:h,13.5f,panelInk(white),item.description!=nullptr);
-        if(item.description)text(g,item.description,55,y+33,216,24,11.5f,panelInk(muted));
-        if(id==Traffic||id==Tools||id==Settings||id==AutoProtect)glyph(g,0xe76c,307,cy,11,panelInk(muted));
+        text(g,item.name,55,item.description?cy-23:y,239,item.description?24:h,13.5f,panelInk(white),item.description!=nullptr);
+        if(item.description)text(g,item.description,55,cy-1,216,22,11.5f,panelInk(muted));
+        if(id==Traffic||id==Tools||id==Settings)glyph(g,0xe76c,307,cy,11,panelInk(muted));
+        if(id==LaunchAtLogin)toggle(g,cy,startup::active(loginSetting));
+        if(id==ShowSpeed)toggle(g,cy,showSpeed);
+        if(id==AutoProtect)toggle(g,cy,protectionAtLogin==LoginStatus::On);
         if(id==Settings&&updates::newer(releaseInfo))text(g,L"有更新",194,y,94,h,12,panelInk(blue),false,2);
         if(id==TemplateCheck)toggle(g,cy,templateCheck);
         if(id==Background)toggle(g,cy,lookup.backgroundEnabled);
-        if(id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v" GUARD_VERSION_W,170,y+7,144,26,12,panelInk(blue),false,2);
+        if(id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v" GUARD_VERSION_W,170,cy-23,144,24,12,panelInk(blue),false,2);
     }
 }
 

@@ -23,20 +23,22 @@ bool ensureMeter(HWND bar){
     return widget!=nullptr;
 }
 bool meterLight=false;
+int meterWidth(){return showSpeed?112:40;}
 void drawMeter(Graphics& g,float ratio,const meter::Rate& rate,bool light,bool hot){
     g.Clear(Color(1,0,0,0)); // Nonzero alpha keeps gaps between digits clickable.
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.ScaleTransform(ratio,ratio);
-    if(hot)roundRect(g,0,0,112,40,6,light?0x13000000:0x19ffffff);
+    if(hot)roundRect(g,0,0,float(meterWidth()),40,6,light?0x13000000:0x19ffffff);
     auto s=summary();
     auto color=light&&s.color==neutral?0xff536376:s.color;
     if(light&&s.color==green)color=0xff008662;
-    shield(g,4,11,17,color,s.color==green);
-    if(alertBadge()){
+    shield(g,showSpeed?4.f:9.f,showSpeed?11.f:9.f,showSpeed?17.f:22.f,color,s.color==green);
+    if(alertBadge()||(!showSpeed&&GetTickCount64()<noticeUntil)){
         SolidBrush dot(Color(light?0xffac4502:0xffffbe59));
-        g.FillEllipse(&dot,15.f,9.f,7.f,7.f);
+        g.FillEllipse(&dot,showSpeed?15.f:25.f,showSpeed?9.f:6.f,7.f,7.f);
     }
+    if(!showSpeed)return;
     if(GetTickCount64()<noticeUntil){
         text(g,meterNotice,23,1,87,20,12,light?0xff17202b:white,true,1);
         text(g,L"点击查看",23,20,87,17,11,light?0xff294b69:meterWarning?amber:green,false,1);
@@ -96,7 +98,7 @@ bool slot(const meter::Layout& m,RECT& r,float& ratio){
         if(wcscmp(cls,L"WorkerW")&&wcscmp(cls,L"Progman"))return false;
     }
     ratio=std::min(m.dpi/96.f,height/40.f);
-    int w=int(112*ratio+.5f),h=int(40*ratio+.5f);
+    int w=int(meterWidth()*ratio+.5f),h=int(40*ratio+.5f);
     LONG x=strip.left+int(4*ratio),y=strip.top+(height-h)/2;
     r={x,y,x+w,y+h};
     return true;
@@ -158,7 +160,7 @@ LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             meterHover=hot;
             if(hot){
                 TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,h,0};TrackMouseEvent(&track);
-                if(!smoke&&!IsWindowVisible(win)){tipLoad={};tipLoad.read();SetTimer(h,12,380,nullptr);}
+                if(showSpeed&&!smoke&&!IsWindowVisible(win)){tipLoad={};tipLoad.read();SetTimer(h,12,380,nullptr);}
             }else hideSpeedTip();
             RECT r={};if(GetWindowRect(h,&r)&&!IsRectEmpty(&r))drawLayer(r,(r.bottom-r.top)/40.f);
         }

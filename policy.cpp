@@ -1,5 +1,6 @@
 #include "guard.h"
 #include "journal.h"
+#include "login_protection.h"
 
 namespace {
 // A panel request can return text only to the original instance of this executable.
@@ -454,7 +455,7 @@ void monitor(Engine& e){
     });
     journal::write(true,L"保护子层已移除，监测结束");
 }
-void start(){
+void start(bool login){
     Engine permanent;
     if(status(permanent.h).mode!=Mode::Off)throw Error{ERROR_BUSY,L"保护已开启或需要先恢复网络"};
     WfpMem<FWP_BYTE_BLOB> app;
@@ -467,9 +468,11 @@ void start(){
         appId(n.client,app);
         install(trial,true,n.luid,app.p,false,n.client);
         if(status(trial.h).mode!=Mode::Trial)throw Error{ERROR_INVALID_DATA,L"无法核对试用规则"};
-        if(!countdown({GetTickCount64()+60000,cancel.h,true})||WaitForSingleObject(cancel.h,0)==WAIT_OBJECT_0)return;
+        // Only the installed, user-approved task skips the manual trial dialog.
+        if(!login&&!countdown({GetTickCount64()+60000,cancel.h,true}))return;
+        if(WaitForSingleObject(cancel.h,0)!=WAIT_TIMEOUT)return;
         Net current=network(true);
-        if(!current.ready()||current.luid!=n.luid||current.client!=n.client)throw Error{ERROR_RETRY,L"试用期间接口或核心已变化，已取消"};
+        if(!current.ready()||current.luid!=n.luid||current.client!=n.client||current.pid!=n.pid)throw Error{ERROR_RETRY,L"开启期间接口或核心已变化，已取消"};
         // Overlap the two sublayers. Closing the trial session only removes its dynamic rules.
         install(permanent,false,n.luid,app.p,false,n.client);
     }
@@ -477,6 +480,27 @@ void start(){
         if(status(permanent.h).mode!=Mode::On)throw Error{ERROR_INVALID_DATA,L"保护规则校验失败"};
     }catch(...){removeOwn(permanent);throw;}
     monitor(permanent);
+}
+void startAtLogon(){
+    using namespace login_task;
+    Task task;
+    if(_wcsicmp(module().c_str(),task.image.c_str())||task.read()!=Status::On)
+        throw Error{ERROR_INVALID_DATA,L"登录保护任务与已安装程序不匹配"};
+    journal::write(true,L"登录保护启动，等待代理双栈就绪");
+    for(;;){
+        auto decision=decide(inspect().mode,network(true));
+        if(decision==Decision::Exit){
+            journal::write(true,L"已有保护状态，本次登录不重复开启");return;
+        }
+        if(task.read()!=Status::On){journal::write(true,L"登录任务已取消，停止等待");return;}
+        if(decision==Decision::Start){
+            try{start(true);return;}
+            catch(const Error& err){
+                if(err.code!=ERROR_NOT_READY&&err.code!=ERROR_RETRY)throw;
+            }
+        }
+        Sleep(2500);
+    }
 }
 void pauseGuard(){
     Engine pause(true);
@@ -499,7 +523,22 @@ State inspect(){
 int worker(const wstring& arg,DWORD trayPid,UINT64 request){
     panelPid=trayPid;panelRequest=request;
     try{
-        if(arg==L"--arm")start();
+        if(arg==login_task::argument)startAtLogon();
+        else if(arg==L"--enable-login"||arg==L"--disable-login"){
+            login_task::Task task;
+            bool enable=arg==L"--enable-login";
+            if(enable)task.enable();else task.disable();
+            journal::write(true,enable?L"已开启登录自动保护":L"已关闭登录自动保护");
+            if(enable&&inspect().mode==Mode::On){
+                // Validate the installed action on an already protected system: it should just exit.
+                login_task::ComPtr<IRunningTask> run;
+                auto hr=task.existing->Run({},&run);
+                if(FAILED(hr))journal::write(true,L"已注册但任务启动验证失败",DWORD(hr));
+            }
+            if(panelPid)sendResult(enable?L"登录自动保护已开启":L"已关闭登录自动保护",
+                enable?L"下次登录会等待代理接管 IPv4 和 IPv6，再自动开启保护。等待期间仍可能直连。":L"下次登录不再自动开启保护。当前保护不变。");
+        }
+        else if(arg==L"--arm")start(false);
         else if(arg==L"--validate")validate();
         else if(arg==L"--drops")drops();
         else if(arg==L"--pause")pauseGuard();
@@ -528,6 +567,11 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
         return 0;
     }catch(const Error& x){
         journal::write(true,x.step.c_str(),x.code);
+        if(arg==login_task::argument)return static_cast<int>(x.code);
+        if(arg==L"--enable-login"||arg==L"--disable-login"){
+            if(panelPid)sendResult(L"请核对登录任务",explain(x));
+            return static_cast<int>(x.code);
+        }
         auto text=explain(x)+(arg==L"--validate"?L"\n预检未提交规则。":L"\n请点击左下角网速检查保护状态。如仍受限，可使用紧急恢复或重启电脑。");
         report(L"操作失败",text,true);return static_cast<int>(x.code);
     }

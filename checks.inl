@@ -15,6 +15,7 @@ int diagnostics(bool probe){
     auto s=inspect();auto n=network();int test=policyTests();
     if(updates::test(false))++test;
     if(!traffic::tests())++test;
+    if(!login_task::tests())++test;
     bool watchTests=alerts::tests();if(!watchTests)++test;
     bool profileTests=profile_check::tests();if(!profileTests)++test;
     bool cacheTests=ExitCache::tests();if(!cacheTests)++test;
@@ -38,7 +39,7 @@ int diagnostics(bool probe){
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     bool embedded=!!FindResourceW(nullptr,MAKEINTRESOURCEW(103),RT_RCDATA);
     if(embedded)++test;
-    sprintf_s(buf,"manual_only=1 embedded_worker=%d tun_permit_matches=%d\n",embedded,
+    sprintf_s(buf,"login_tests=1 embedded_worker=%d tun_permit_matches=%d\n",embedded,
         s.mode==Mode::On&&n.ready()&&s.client==n.client&&s.luid==n.luid);
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     for(auto c:clients){
@@ -234,8 +235,9 @@ int runPanelTests(){
     pages=pages&&trafficOK;
     action(Settings);
     templateCheck=false;
-    pages=pages&&page==Settings&&target(298,160)==Background&&target(298,91)==AutoProtect;
-    pages=pages&&target(298,225)==TemplateCheck&&target(298,307)==Versions;
+    pages=pages&&page==Settings&&target(298,232)==Background&&target(298,126)==AutoProtect;
+    pages=pages&&target(298,283)==TemplateCheck&&target(298,337)==Versions&&target(298,75)==LaunchAtLogin;
+    pages=pages&&target(298,181)==ShowSpeed&&showSpeed&&meterWidth()==112;
     action(TemplateCheck);pages=pages&&templateCheck;
     action(TemplateCheck);pages=pages&&!templateCheck;
     action(Background);pages=pages&&!lookup.backgroundEnabled;
@@ -271,10 +273,23 @@ int runPanelTests(){
     pages=pages&&page==None;
     action(More);action(Settings);
     aiSample={};unread=false;lastAlert.clear();
-    pages=pages&&target(298,91)==AutoProtect&&previewImage(false,L"build\\manual-only.png")==0;
+    action(LaunchAtLogin);
+    pages=pages&&loginSetting==Setting::Panel&&previewImage(false,L"build\\startup.png")==0;
     action(AutoProtect);
-    pages=pages&&page==Notice&&confirmAction==None&&previewImage(false,L"build\\login-info.png")==0;
+    pages=pages&&page==Notice&&confirmAction==AutoProtect&&previewImage(false,L"build\\login-info.png")==0;
     action(Back);pages=pages&&page==Settings;
+    action(AutoProtect);action(Confirm);
+    pages=pages&&page==Settings&&protectionAtLogin==LoginStatus::On&&loginSetting==Setting::Panel;
+    pages=pages&&previewImage(false,L"build\\startup-on.png")==0;
+    action(ShowSpeed);
+    pages=pages&&page==Settings&&!showSpeed&&meterWidth()==40&&loginSetting==Setting::Panel&&
+        protectionAtLogin==LoginStatus::On&&previewImage(false,L"build\\speed-off.png")==0;
+    action(ShowSpeed);
+    pages=pages&&showSpeed&&meterWidth()==112&&loginSetting==Setting::Panel&&protectionAtLogin==LoginStatus::On;
+    action(LaunchAtLogin);pages=pages&&loginSetting==Setting::Off&&protectionAtLogin==LoginStatus::On;
+    action(AutoProtect);action(Back);pages=pages&&protectionAtLogin==LoginStatus::On;
+    action(AutoProtect);action(Confirm);
+    pages=pages&&page==Settings&&loginSetting==Setting::Off&&protectionAtLogin==LoginStatus::Off;
     action(Back);pages=pages&&page==More;
     auto savedRules=state;
     state.mode=Mode::On;

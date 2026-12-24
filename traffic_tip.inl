@@ -106,7 +106,7 @@ void hideSpeedTip(){
 void updateSpeedTip(bool open=false){
     if(!open&&(!speedTip||!IsWindowVisible(speedTip)))return;
     POINT p={};RECT r={};
-    if(smoke||!meterHover||IsWindowVisible(win)||!widget||!IsWindowVisible(widget)||
+    if(smoke||!showSpeed||!meterHover||IsWindowVisible(win)||!widget||!IsWindowVisible(widget)||
        !GetCursorPos(&p)||!GetWindowRect(widget,&r)||!PtInRect(&r,p)||WindowFromPoint(p)!=widget||
        (GetAsyncKeyState(VK_ESCAPE)&0x8000)){hideSpeedTip();return;}
     MONITORINFO mon={sizeof(mon)};
