@@ -34,11 +34,10 @@ int diagnostics(bool probe){
     sprintf_s(buf,"alert_tests=%d tcp_sample=%d apps_mask=%u possible_v4=%u possible_v6=%u\n",
         watchTests,snapshot.complete,snapshot.running,snapshot.direct4,snapshot.direct6);
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
-    int task=-1;DWORD xmlResult=0;
-    try{login_task::Scheduler scheduler;task=scheduler.enabled()?1:0;scheduler.validate();}
-    catch(const Error& reason){xmlResult=reason.code;}
-    sprintf_s(buf,"login_auto=%d validate_xml=0x%08lX embedded_worker=%d\n",task,xmlResult,
-        !!FindResourceW(nullptr,MAKEINTRESOURCEW(103),RT_RCDATA));
+    bool embedded=!!FindResourceW(nullptr,MAKEINTRESOURCEW(103),RT_RCDATA);
+    if(embedded)++test;
+    sprintf_s(buf,"manual_only=1 embedded_worker=%d tun_permit_matches=%d\n",embedded,
+        s.mode==Mode::On&&n.ready()&&s.client==n.client&&s.luid==n.luid);
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     for(auto c:clients){
         FWP_BYTE_BLOB* app=nullptr;
@@ -123,7 +122,10 @@ int runPanelTests(){
     state={Mode::On,123};View on=view();
     ok=ok&&!(off==on)&&health()==Health::Ready;
     monitorMissing=true;ok=ok&&health()==Health::Stopped&&!(on==view());
-    monitorMissing=false;net.v6=false;ok=ok&&health()==Health::Waiting&&!(on==view());
+    retrying=true;ok=ok&&health()==Health::Retrying;
+    monitorMissing=false;ok=ok&&health()==Health::Retrying;retrying=false;
+    state.luid=0;ok=ok&&health()==Health::Waiting&&summary().heading==L"网卡尚未放行";
+    state.luid=123;net.v6=false;ok=ok&&health()==Health::Waiting&&!(on==view());
     net.v6=true;
     for(auto mode:{Mode::Off,Mode::On,Mode::Paused,Mode::Trial,Mode::Fault,Mode::Unknown}){
         state={mode,123};
@@ -222,20 +224,11 @@ int runPanelTests(){
     pages=pages&&page==None;
     action(More);action(Settings);
     aiSample={};unread=false;lastAlert.clear();
-    for(int mode:{0,1}){
-        loginMode=mode;
-        auto items=entries();
-        auto item=std::find_if(items.begin(),items.end(),[](const Entry& it){return it.id==AutoProtect;});
-        pages=pages&&item!=items.end()&&target(298,item->top+item->height/2)==AutoProtect;
-        if(mode)pages=pages&&previewImage(false,L"build\\login-on.png")==0;
-        action(AutoProtect);
-        pages=pages&&page==Notice&&confirmAction==(mode?DisableLogin:EnableLogin);
-        if(!mode)pages=pages&&previewImage(false,L"build\\login-confirm.png")==0;
-        action(Back);
-        pages=pages&&page==Settings;
-    }
+    pages=pages&&target(298,91)==AutoProtect&&previewImage(false,L"build\\manual-only.png")==0;
+    action(AutoProtect);
+    pages=pages&&page==Notice&&confirmAction==None&&previewImage(false,L"build\\login-info.png")==0;
+    action(Back);pages=pages&&page==Settings;
     action(Back);pages=pages&&page==More;
-    loginMode=0;
     auto savedRules=state;
     state.mode=Mode::On;
     pages=pages&&previewImage(false,L"build\\menu-on.png")==0;
@@ -289,7 +282,7 @@ int runPanelTests(){
     lookup.last={};lookup.resultAt=0;action(More);
     for(int i=0;i<15;i++)record(L"出口 IP · 已查到两个地址");
     action(History);
-    pages=pages&&page==History&&rows.size()==14&&target(242,225)==Next&&previewImage(false,L"build\\recent.png")==0;
+    pages=pages&&page==History&&target(42,289)==PanelLog&&target(234,289)==MonitorLog&&rows.size()==14&&target(242,225)==Next&&previewImage(false,L"build\\recent.png")==0;
     action(Next);action(Next);pages=pages&&offset==10&&target(242,225)==None&&target(40,225)==Previous;
     action(Previous);pages=pages&&offset==5;
     action(Back);navigate(Waiting);

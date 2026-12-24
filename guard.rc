@@ -3,7 +3,6 @@
 1 ICON "guard.ico"
 101 RCDATA "flags.png"
 102 RCDATA "LICENSE-flags.txt"
-103 RCDATA "build\\GuardLogon.exe"
 104 RCDATA "vendor\\libyaml\\License"
 1 VERSIONINFO
 FILEVERSION GUARD_VERSION

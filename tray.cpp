@@ -1,4 +1,5 @@
 #include "guard.h"
+#include "journal.h"
 #include "meter.h"
 #include "exit_ip.h"
 #include "panel_text.h"
@@ -6,7 +7,6 @@
 #include "offline_geo.h"
 #include "flag_codes.h"
 #include "updates.h"
-#include "login_task.h"
 #include "guard_alerts.h"
 #include "profile_check.h"
 #include <future>
@@ -58,7 +58,7 @@ constexpr UINT SHOW=WM_APP+5,IPDONE=WM_APP+6,REPORT=WM_APP+7;
 constexpr DWORD white=0xfff4f8fe,muted=0xffa0afc3,blue=0xff87b4ff,green=0xff58deb1,amber=0xffffbd68,red=0xffff8889;
 enum Action {None,Primary,CheckIP,More,Pause,Validate,Recover,Exit,Refresh,History,Tools,Open,Drops,Copy4,Copy6,Mask,
              Back,Previous,Next,Confirm,Notice,Waiting,Quit,Start,Resume,Stop,Local4,Local6,Versions,Install,OpenVerge,
-             AutoProtect,EnableLogin,DisableLogin,Alerts,Background,AlertHistory,TurnOff,Settings,TemplateCheck};
+             AutoProtect,Alerts,Background,AlertHistory,TurnOff,Settings,PanelLog,MonitorLog,TemplateCheck};
 constexpr auto alertKey=L"Software\\FlClashGuard";
 alerts::Sample aiSample;
 alerts::ExitWatch watch4,watch6;
@@ -70,7 +70,6 @@ bool templateCheck=false;
 bool profileRisk(){return profile_check::risk(profileWatch.status);}
 bool alertActive(){return profileRisk()||aiSample.risk()!=0||watch4.local||watch6.local;}
 bool alertBadge(){return unread||alertActive();}
-int loginMode=0;
 HWND win=nullptr;
 constexpr UINT UPDATE_DONE=WM_APP+12;
 updates::Release releaseInfo;
@@ -161,18 +160,23 @@ bool runAdmin(const wstring& arg,bool fromPanel=false){
     return false;
 }
 constexpr DWORD neutral=0xffb6c3d5;
-bool monitorMissing=false;
+bool monitorMissing=false,retrying=false;
+bool monitorRetrying(){
+    Handle signal(OpenMutexW(SYNCHRONIZE,FALSE,journal::retryName));
+    return signal.h||GetLastError()==ERROR_ACCESS_DENIED;
+}
 bool monitorStopped(){
-    Handle found(OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\FlClashGuard.Monitor.6c13c9e7"));
+    Handle found(OpenMutexW(SYNCHRONIZE,FALSE,journal::primaryName));
     return !found.h&&GetLastError()==ERROR_FILE_NOT_FOUND;
 }
-enum class Health {Off,Trial,Paused,Ready,Waiting,Stopped,Fault,Unknown};
+enum class Health {Off,Trial,Paused,Ready,Waiting,Stopped,Retrying,Fault,Unknown};
 Health health(){
     switch(state.mode){
     case Mode::Off:return Health::Off;
     case Mode::Trial:return Health::Trial;
     case Mode::Paused:return Health::Paused;
     case Mode::On:
+        if(retrying)return Health::Retrying;
         if(monitorMissing)return Health::Stopped;
         return net.ready()&&state.luid==net.luid&&state.client==net.client?Health::Ready:Health::Waiting;
     case Mode::Fault:return Health::Fault;
@@ -194,7 +198,10 @@ Summary summary(){
         case Health::Ready:
             if(profileRisk())return {L"配置有风险",L"请检查 FlClash 分流",L"打开 FlClash",amber};
             return {L"保护已开启",L"代理掉线时阻止直连",L"保护详情",green};
-        case Health::Waiting:return {L"等待代理连接",wstring(alerts::routeProblem(net))+L"，直连拦截仍在",L"重新检查",amber};
+        case Health::Waiting:
+            if(net.ready())return {L"网卡尚未放行",L"仍在拦截直连，部分应用可能断网",L"重新核对网卡",amber};
+            return {L"等待代理连接",wstring(alerts::routeProblem(net))+L"，直连拦截仍在",L"重新检查",amber};
+        case Health::Retrying:return {L"正在恢复监测",L"系统暂时繁忙，正在自动重试",L"查看最近状态",amber};
         case Health::Stopped:return {L"后台监测已停止",L"保护规则仍在，请恢复监测",L"恢复监测",red};
         case Health::Fault:return {L"保护异常",L"请先解除残留限制，再重新开启保护",L"解除网络限制",red};
         default:return {L"无法确认保护状态",L"请重新检查，或在「更多」中查看详情",L"重新检查",red};
@@ -236,6 +243,7 @@ void record(const wstring& text,bool alert=false){
     SYSTEMTIME now;GetLocalTime(&now);wchar_t t[24];swprintf_s(t,L"%02d:%02d:%02d   ",now.wHour,now.wMinute,now.wSecond);
     if(events.size()>=14)events.erase(events.begin());events.emplace_back(wstring(t)+text);
     if(alert){
+        if(!smoke)journal::write(false,text.c_str());
         if(alertEvents.size()>=14)alertEvents.erase(alertEvents.begin());
         alertEvents.push_back(events.back());
     }
@@ -494,8 +502,6 @@ bool receiveResult(const COPYDATASTRUCT* data){
     auto split=response.find(L'\n');
     if(split==wstring::npos||!split||split>48)return false;
     auto title=response.substr(0,split);
-    if(!smoke&&(title==L"已开启登录自动保护"||title==L"已关闭登录自动保护"||title==L"登录设置未完成"))
-        loginMode=login_task::query();
     requestId=0;
     record(title);
     if(page!=Waiting){
@@ -519,6 +525,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case SHOW:showPanel();return 0;
     case WM_COPYDATA:return receiveResult(reinterpret_cast<const COPYDATASTRUCT*>(lp));
     case REPORT:
+        if(wp==9)return 100+int(health());
         if(wp==8)return 100+int(profileWatch.status);
         if(wp==7)return (lookup.backgroundEnabled?1:0)|(aiSample.complete?2:0)|(unread?4:0)|
             (aiSample.running<<3)|(aiSample.risk()<<6)|(lookup.nextBackground?512:0)|(lookup.backgroundBatches<<10);
@@ -578,6 +585,15 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_KEYDOWN:if(wp==VK_ESCAPE)hidePanel();return 0;
     case IPDONE:finishTest(static_cast<unsigned>(wp));return 0;
     case WM_CLOSE:hidePanel();return 0;
+    case WM_POWERBROADCAST:
+        if(!smoke){
+            if(wp==PBT_APMSUSPEND)journal::write(false,L"系统准备睡眠");
+            if(wp==PBT_APMRESUMEAUTOMATIC){
+                journal::write(false,L"系统唤醒，重新核对保护");
+                PostMessageW(h,WM_TIMER,1,0);
+            }
+        }
+        return TRUE;
     case WM_QUERYENDSESSION:return TRUE;
     case WM_DESTROY:{
         KillTimer(h,1);KillTimer(h,2);KillTimer(h,3);KillTimer(h,4);
@@ -607,17 +623,19 @@ int tray(bool show){
     scale=GetDpiForWindow(win)/96.f;
     templateCheck=preference(alertKey,L"CheckFlClashTemplate",0)==1;
     lookup.backgroundEnabled=preference(alertKey,L"MonitorExit",0)==1;
+    if(!smoke)journal::write(false,L"网速面板启动 · 仅手动保护");
     refresh(true);sampleTick();SetTimer(win,1,2000,nullptr);
     if(smoke)return runPanelTests();
     wc.lpfnWndProc=meterProc;wc.lpszClassName=meter::CLASS;wc.hCursor=LoadCursorW(nullptr,IDC_HAND);
     if(RegisterClassW(&wc)){
-        widget=CreateWindowExW(WINDOW_EX|WS_EX_LAYERED,meter::CLASS,L"FlClash Guard Speed",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);
-        if(widget){updateMeter(true);SetTimer(win,3,1000,nullptr);}
+        updateMeter(true);
+        SetTimer(win,3,1000,nullptr);
     }
     SetTimer(win,4,15000,nullptr);
     if(show)showPanel();
     MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     if(updater.joinable())updater.join();
+    journal::write(false,L"网速面板退出");
     return 0;
 }
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
@@ -662,6 +680,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
                 }
                 DWORD_PTR left=0,right=0;
                 DWORD_PTR probes=0;
+                if(SendMessageTimeoutW(running,REPORT,9,0,SMTO_ABORTIFHUNG,1000,&probes)&&probes>=100){
+                    sprintf_s(buf,"monitor_missing=%d retrying=%d protection_ready=%d\n",probes==100+int(Health::Stopped),probes==100+int(Health::Retrying),probes==100+int(Health::Ready));
+                    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
+                }
                 if(SendMessageTimeoutW(running,REPORT,8,0,SMTO_ABORTIFHUNG,1000,&probes)&&probes>=100){
                     sprintf_s(buf,"config_checked=%d config_risk=%d config_status=%u\n",probes!=100,probes>101,unsigned(probes-100));
                     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
@@ -694,11 +716,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
             }
         }
         else if(arg.empty()||arg==L"--show")rc=tray(!arg.empty());
-        else if((arg==L"--login-on"||arg==L"--login-off")&&panelPid&&panelRequest&&elevated())rc=worker(arg,panelPid,panelRequest);
         else if(arg==L"--arm"||arg==L"--off"||arg==L"--pause"||arg==L"--recover"||arg==L"--refresh"||arg==L"--resume"||arg==L"--validate"||arg==L"--drops")
             rc=elevated()?worker(arg,panelPid,panelRequest):(runAdmin(arg)?0:1);
         else rc=2;
-    }catch(...){rc=5;}
+    }catch(...){if(!smoke)journal::write(elevated(),L"程序异常退出",ERROR_UNHANDLED_EXCEPTION);rc=5;}
     panel_text::renderer.reset();
     flags.reset();if(flagStream)flagStream->Release();
     GdiplusShutdown(token);WSACleanup();CoUninitialize();return rc;

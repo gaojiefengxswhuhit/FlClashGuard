@@ -61,10 +61,11 @@ void watchRoutes(const View& prior,bool initial){
         if(initial||prior.condition!=h||reason!=alerts::routeProblem(prior.path))
             raiseAlert(reason+L" · 保留拦截",reason.c_str());
     }else if(initial||prior.condition!=h){
-        if(h==Health::Stopped)raiseAlert(L"保护监测已停止，请恢复监测",L"监测已停止");
+        if(h==Health::Retrying)record(L"后台监测正在重试",true);
+        else if(h==Health::Stopped)raiseAlert(L"保护监测已停止，请恢复监测",L"监测已停止");
         else if(h==Health::Fault||h==Health::Unknown)raiseAlert(L"保护状态异常，请检查规则",L"请检查保护");
         else if(!initial&&h==Health::Ready&&prior.condition!=Health::Trial){
-            if(prior.condition==Health::Waiting||prior.condition==Health::Stopped||
+            if(prior.condition==Health::Waiting||prior.condition==Health::Stopped||prior.condition==Health::Retrying||
                prior.condition==Health::Fault||prior.condition==Health::Unknown)record(L"保护与双栈路由已恢复",true);
             notify(L"保护已就绪",false);
         }

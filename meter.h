@@ -94,12 +94,15 @@ inline int test(){
     auto moved=delta({10,{{11,100,500},{12,800,300}}},{510,{{11,200,600},{12,1100,400},{13,99999,99999}}});
     auto reset=delta({1000,{{1,100,100}}},{2000,{{1,90,40}}});
     bool ok=moved.valid&&moved.up==400&&moved.down==800&&!reset.valid&&format(1536)==L"1.5 KB/s";
-    HWND widget=FindWindowW(CLASS,nullptr);RECT x={};if(widget)GetWindowRect(widget,&x);
+    HWND widget=m.bar?FindWindowExW(m.bar,nullptr,CLASS,nullptr):nullptr;
+    bool child=widget!=nullptr;
+    if(!widget)widget=FindWindowW(CLASS,nullptr);
+    RECT x={};if(widget)GetWindowRect(widget,&x);
     POINT center={(x.left+x.right)/2,(x.top+x.bottom)/2};
-    sprintf_s(line,"bar=%ld,%ld,%ld,%ld dpi=%u traffic=%lu rect=%ld,%ld,%ld,%ld widget=%ld,%ld,%ld,%ld visible=%d front=%d\n"
+    sprintf_s(line,"bar=%ld,%ld,%ld,%ld dpi=%u traffic=%lu rect=%ld,%ld,%ld,%ld widget=%ld,%ld,%ld,%ld visible=%d front=%d child=%d\n"
         "ports=%zu rate_valid=%d up=%.0f down=%.0f math_ok=%d\n",
         r.left,r.top,r.right,r.bottom,m.dpi,m.pid,t.left,t.top,t.right,t.bottom,
-        x.left,x.top,x.right,x.bottom,!!IsWindowVisible(widget),widget&&WindowFromPoint(center)==widget,
+        x.left,x.top,x.right,x.bottom,!!IsWindowVisible(widget),widget&&WindowFromPoint(center)==widget,child,
         b.ports.size(),speed.valid,speed.up,speed.down,ok);
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line,(DWORD)strlen(line),&length,nullptr);
     DWORD_PTR flags=0;

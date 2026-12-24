@@ -9,7 +9,7 @@ struct Entry {
 std::vector<Entry> entries(){
     std::vector<Entry> list;
     if(page==Settings){
-        return {{AutoProtect,L"登录后自动保护",57,69,L"等代理接管 IPv4 和 IPv6 后开启"},
+        return {{AutoProtect,L"登录保护说明",57,69,L"下次登录请手动开启保护"},
                 {Background,L"后台检查出口",127,69,L"保护和双栈就绪时，每 5 分钟一次"},
                 {TemplateCheck,L"FlClash 配置检查",197,69,L"仅适用 Ai / Proxies / Final 分组"},
                 {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",276,66,L"更新前会先征求确认"}};
@@ -101,11 +101,10 @@ void renderMore(Graphics& g){
         glyph(g,itemSymbol(id),34,cy,15,panelInk(id==Recover?amber:muted));
         text(g,item.name,55,y+(item.description?7:0),239,item.description?26:h,13.5f,panelInk(white),item.description!=nullptr);
         if(item.description)text(g,item.description,55,y+33,216,24,11.5f,panelInk(muted));
-        if(id==Tools||id==Settings)glyph(g,0xe76c,307,cy,11,panelInk(muted));
+        if(id==Tools||id==Settings||id==AutoProtect)glyph(g,0xe76c,307,cy,11,panelInk(muted));
         if(id==Settings&&updates::newer(releaseInfo))text(g,L"有更新",194,y,94,h,12,panelInk(blue),false,2);
-        if(id==AutoProtect&&loginMode<0)text(g,L"重试",252,y,62,h,12,panelInk(amber),false,2);
-        else if(id==AutoProtect||id==Background)toggle(g,cy,id==AutoProtect?loginMode==1:lookup.backgroundEnabled);
-        else if(id==TemplateCheck)toggle(g,cy,templateCheck);
+        if(id==TemplateCheck)toggle(g,cy,templateCheck);
+        if(id==Background)toggle(g,cy,lookup.backgroundEnabled);
         if(id==Versions)text(g,updates::newer(releaseInfo)?L"v"+releaseInfo.label():L"v" GUARD_VERSION_W,192,y+7,122,26,12,panelInk(blue),false,2);
     }
 }
@@ -175,6 +174,14 @@ void renderPage(Graphics& g){
         header(g,page==AlertHistory?L"最近提醒":page==History?L"最近状态":L"拦截记录");
         text(g,page==AlertHistory?L"仅保留本次运行的最近 14 条提醒和恢复记录":
             page==History?L"仅保留本次运行的最近 14 条状态":L"近 15 分钟的 Windows 记录，可能不完整",18,47,308,24,11,panelInk(muted));
+        if(page==History){
+            for(int id:{PanelLog,MonitorLog}){
+                float x=id==PanelLog?16.f:176.f;
+                roundRect(g,x,270,152,42,7,hover==id?highlight():card());
+                text(g,id==PanelLog?L"查看面板日志":L"查看监测日志",x,270,152,42,13,panelInk(blue),false,1);
+            }
+            text(g,L"日志仅保存在本机，不记录 IP 地址。",16,319,312,28,11.5f,panelInk(muted),false,1);
+        }
         if(page==AlertHistory&&rows.empty())text(g,L"本次运行暂无提醒",18,110,308,38,13,panelInk(muted),false,1);
         for(int i=0;i<perPage&&offset+i<int(rows.size());++i){
             float y=73.f+i*26;
@@ -298,6 +305,10 @@ int hit(int px,int py){
     }
     if(page!=None&&!menuPage(page)){
         if(x>=8&&x<46&&y>=4&&y<41)return Back;
+        if(page==History&&y>=270&&y<312){
+            if(x>=16&&x<168)return PanelLog;
+            if(x>=176&&x<328)return MonitorLog;
+        }
         if(x<16||x>=328||y<210||y>=245)return None;
         if(page==History||page==AlertHistory||page==Drops){
             if(rows.size()<=perPage)return Back;

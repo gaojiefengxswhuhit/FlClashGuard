@@ -26,6 +26,7 @@ void refresh(bool initial=false,bool opening=false){
     }
     monitorMissing=state.mode==Mode::On&&monitorStopped();
     auto now=GetTickCount64();
+    retrying=!smoke&&!monitorMissing&&state.mode==Mode::On&&monitorRetrying();
     if(page==Waiting&&replyDeadline&&now>=replyDeadline)
         note(L"尚未收到结果",L"请返回首页核对当前保护状态。操作可能仍在进行。");
     bool change=!(prior==view())||addressChanged||configChanged;
@@ -33,7 +34,14 @@ void refresh(bool initial=false,bool opening=false){
         lookup.invalidate();
         watch4.local=watch6.local=false;
         watch4.failures=watch6.failures=0;
-        record(summary().heading+L" · "+clientStatus());
+        auto line=summary().heading+L" · "+clientStatus();
+        record(line);
+        if(!smoke){
+            wchar_t message[256];
+            swprintf_s(message,L"%s  TUN=%d IPv4=%d IPv6=%d 放行匹配=%d",line.c_str(),!!net.luid,net.v4,net.v6,
+                state.mode==Mode::On&&net.ready()&&state.luid==net.luid&&state.client==net.client);
+            journal::write(false,message,state.error);
+        }
         copied=None;
     }
     if(!smoke)watchRoutes(prior,initial);

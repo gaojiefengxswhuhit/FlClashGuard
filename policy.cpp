@@ -1,7 +1,5 @@
 #include "guard.h"
-#ifndef GUARD_LOGIN_ONLY
-#include "login_task.h"
-#endif
+#include "journal.h"
 
 namespace {
 // A panel request can return text only to the original instance of this executable.
@@ -79,12 +77,16 @@ PSECURITY_DESCRIPTOR ownSecurity(){
 }
 struct Engine {
     HANDLE h=nullptr;
-    explicit Engine(bool dynamic=false){
+    explicit Engine(bool dynamic=false){connect(dynamic);}
+    void connect(bool dynamic=false){
+        if(h){FwpmEngineClose0(h);h=nullptr;}
         FWPM_SESSION0 session={};
         session.displayData.name=const_cast<wchar_t*>(TITLE);
         session.txnWaitTimeoutInMSec=3500;
         if(dynamic)session.flags=FWPM_SESSION_FLAG_DYNAMIC;
-        check(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&h),L"连接 Windows 筛选引擎失败");
+        HANDLE opened=nullptr;
+        check(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&opened),L"连接 Windows 筛选引擎失败");
+        h=opened;
     }
     ~Engine(){if(h)FwpmEngineClose0(h);}
     Engine(const Engine&)=delete;
@@ -264,16 +266,19 @@ void install(Engine& e,bool trial,UINT64 luid,FWP_BYTE_BLOB* app,bool dryRun=fal
 void appId(Client c,WfpMem<FWP_BYTE_BLOB>& app){
     check(FwpmGetAppIdFromFileName0(coreFile(c).c_str(),&app.p),L"无法识别代理核心文件");
 }
-void rebind(Engine& e,const Net& net){
+bool rebind(Engine& e,const Net& net){
     const auto current=status(e.h);
-    if(current.mode!=Mode::On&&current.mode!=Mode::Paused)return;
+    if(current.mode==Mode::Fault)throw Error{ERROR_INVALID_DATA,L"规则不完整，暂缓更新网卡"};
+    if(current.mode!=Mode::On&&current.mode!=Mode::Paused)return false;
     UINT64 luid=net.ready()?net.luid:0;
     bool switchCore=net.ready()&&net.client!=current.client;
-    if(!switchCore&&luid==current.luid)return;
+    if(!switchCore&&luid==current.luid)return false;
     WfpMem<FWP_BYTE_BLOB> app;
     if(switchCore)appId(net.client,app);
+    bool changed=false;
     e.transaction([&]{
-        if(!hasLayer(e.h,false))return;
+        // A concurrent repair, pause or manual stop wins. Never write a stale plan.
+        if(!hasLayer(e.h,false)||status(e.h)!=current)return;
         for(auto family:{4u,6u}){
             if(switchCore){
                 erase(e.h,{family,Core});
@@ -282,7 +287,10 @@ void rebind(Engine& e,const Net& net){
             erase(e.h,{family,Tun});
             if(luid)Filter({family,Tun},false,luid,nullptr).add(e.h);
         }
+        changed=true;
     });
+    if(changed)journal::write(true,luid?L"已更新双栈虚拟网卡放行，保留默认拦截":L"已收回虚拟网卡放行，保留默认拦截");
+    return changed;
 }
 void validate(){
     Engine stat;
@@ -379,15 +387,72 @@ bool countdown(Countdown c){
     int result=0;check(TaskDialogIndirect(&cfg,&result,nullptr,nullptr),L"无法显示计时窗口");
     return result==101&&GetTickCount64()<c.deadline;
 }
-void monitor(Engine& e){
-    // Swap the selected core and TUN atomically. Both default blocks stay in place.
-    Handle singleton(CreateMutexW(nullptr,FALSE,L"Local\\FlClashGuard.Monitor.6c13c9e7"));
-    if(!singleton.h||GetLastError()==ERROR_ALREADY_EXISTS)return;
+// Re-open the non-dynamic management session on failure. The default blocks
+// stay installed. Always re-read the rules and the route before trying again.
+template<class Probe,class Wait,class Signal>
+void monitorLoop(Probe probe,Wait wait,Signal signal){
+    unsigned failures=0;
     for(;;){
-        Sleep(2400);
-        if(!hasLayer(e.h,false))return;
-        rebind(e,network(true));
+        auto started=GetTickCount64();
+        try{
+            if(!probe(failures!=0))return;
+            if(failures)signal(nullptr,failures,0);
+            failures=0;
+        }catch(const Error& err){
+            ++failures;
+            if(failures<=3||failures%20==0)
+                signal(&err,failures,DWORD(GetTickCount64()-started));
+        }
+        wait(failures?std::min(15000u,1000u<<std::min(4u,failures-1)):2400u);
     }
+}
+bool recoveryTest(){
+    int calls=0,notices=0,recovered=0,delays=0;
+    bool ok=true;
+    monitorLoop([&](bool reopen){
+        ++calls;
+        ok=ok&&(reopen==(calls>1&&calls<=7));
+        if(calls<=6)throw Error{DWORD(FWP_E_TIMEOUT),L"simulation"};
+        return calls<8;
+    },[&](DWORD delay){
+        const DWORD expected[]={1000,2000,4000,8000,15000,15000,2400};
+        ok=ok&&delays<7&&delay==expected[delays];++delays;
+    },[&](const Error* err,unsigned count,DWORD){
+        if(err)++notices;else if(count==6)++recovered;
+    });
+    return ok&&calls==8&&delays==7&&notices==3&&recovered==1;
+}
+#include "drop_counts.h"
+void monitor(Engine& e){
+    Handle singleton(CreateMutexW(nullptr,FALSE,journal::primaryName));
+    if(!singleton.h)throw Error{GetLastError(),L"无法创建监测标记"};
+    bool duplicate=GetLastError()==ERROR_ALREADY_EXISTS;
+    if(duplicate)return;
+    Handle retry;
+    DropCounts counts;
+    journal::write(true,L"后台监测启动");
+    bool first=true;
+    monitorLoop([&](bool reopen){
+        if(reopen)e.connect();
+        if(!hasLayer(e.h,false))return false;
+        auto n=network(true);
+        bool changed=rebind(e,n);
+        counts.poll(e.h);
+        if(first||changed||reopen){
+            journal::write(true,n.ready()?L"已核对双栈路由和网卡放行规则":L"双栈未就绪，等待代理恢复");
+            first=false;
+        }
+        return true;
+    },[](DWORD delay){Sleep(delay);},[&](const Error* err,unsigned count,DWORD elapsed){
+        if(err){
+            if(!retry.h)retry.h=CreateMutexW(nullptr,FALSE,journal::retryName);
+            journal::write(true,err->step.c_str(),err->code,count,elapsed);
+        }else{
+            if(retry.h){CloseHandle(retry.h);retry.h=nullptr;}
+            journal::write(true,L"已重连 Windows 筛选引擎，监测恢复");
+        }
+    });
+    journal::write(true,L"保护子层已移除，监测结束");
 }
 void start(){
     Engine permanent;
@@ -435,16 +500,6 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
     panelPid=trayPid;panelRequest=request;
     try{
         if(arg==L"--arm")start();
-#ifndef GUARD_LOGIN_ONLY
-        else if(arg==L"--login-on"||arg==L"--login-off"){
-            if(!panelWindow())return ERROR_INVALID_WINDOW_HANDLE;
-            bool enable=arg==L"--login-on";
-            login_task::configure(enable,panelPid);
-            sendResult(enable?L"已开启登录自动保护":L"已关闭登录自动保护",
-                enable?L"下次登录后，代理接管双栈路由时会自动开启保护。当前保护状态不变。":
-                       L"下次登录不会自动开启保护。当前保护状态不变。");
-        }
-#endif
         else if(arg==L"--validate")validate();
         else if(arg==L"--drops")drops();
         else if(arg==L"--pause")pauseGuard();
@@ -464,19 +519,21 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
             else if(panelPid)sendResult(L"已关闭保护",L"现在允许应用直接上网。");
         }else if(arg==L"--refresh"){
             Engine e;if(status(e.h).mode!=Mode::On)throw Error{ERROR_NOT_READY,L"未开启保护"};
-            Net n=network(true);rebind(e,n);
+            Net n=network(true);
+            Handle current(OpenMutexW(SYNCHRONIZE,FALSE,journal::primaryName));
+            if(current.h)rebind(e,n);
             if(panelPid)sendResult(L"已重新检查网卡",n.ready()?wstring(L"已识别 ")+clientName(n.client)+L" 虚拟网卡。":L"仍在等待代理连接。");
-            monitor(e);
+            if(!current.h)monitor(e);
         }else return 2;
         return 0;
     }catch(const Error& x){
-        if(arg==L"--login-on"||arg==L"--login-off"){sendResult(L"登录设置未完成",explain(x));return int(x.code);}
+        journal::write(true,x.step.c_str(),x.code);
         auto text=explain(x)+(arg==L"--validate"?L"\n预检未提交规则。":L"\n请点击左下角网速检查保护状态。如仍受限，可使用紧急恢复或重启电脑。");
         report(L"操作失败",text,true);return static_cast<int>(x.code);
     }
 }
 int policyTests(){
-    int bad=0;
+    int bad=recoveryTest()?0:1;
     std::vector<Net> adapters={{11,0,1,false,false,Client::Fl},{22,0,2,false,false,Client::Verge}};
     auto select=[&](Cores p,UINT64 a,UINT64 b){return chooseClient(p,adapters,a,b);};
     auto fl=select({100,200,0},11,11),vg=select({100,200,0},22,22),alpha=select({0,0,300},22,22);

@@ -1,5 +1,27 @@
-// The meter is an independent, non-activating surface. It never reparents or
-// resizes Explorer's controls. Only a bottom, centred Windows 11 bar is supported.
+// Only the meter is a child of the taskbar. The control panel remains an
+// independent no-activate window. No shell controls are moved or resized.
+bool meterChild=false;
+HWND meterBar=nullptr;
+bool ensureMeter(HWND bar){
+    if(widget&&(!IsWindow(widget)||meterBar!=bar||(meterChild&&GetParent(widget)!=bar))){
+        if(GetWindowThreadProcessId(widget,nullptr)==GetCurrentThreadId())DestroyWindow(widget);
+        widget=nullptr;
+    }
+    if(widget)return true;
+    if(!bar||!IsWindow(bar))return false;
+    auto instance=GetModuleHandleW(nullptr);
+    constexpr auto childEx=WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_NOPARENTNOTIFY;
+    widget=CreateWindowExW(childEx,meter::CLASS,L"FlClash Guard Speed",WS_CHILD,
+        0,0,0,0,bar,nullptr,instance,nullptr);
+    meterChild=widget!=nullptr;
+    if(!meterChild){
+        // Retain the original overlay on desktops that reject a child window.
+        widget=CreateWindowExW(WINDOW_EX|WS_EX_LAYERED,meter::CLASS,L"FlClash Guard Speed",
+            WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);
+    }
+    meterBar=bar;
+    return widget!=nullptr;
+}
 bool meterLight=false;
 void drawMeter(Graphics& g,float ratio,const meter::Rate& rate,bool light,bool hot){
     g.Clear(Color(1,0,0,0)); // Nonzero alpha keeps gaps between digits clickable.
@@ -51,7 +73,7 @@ bool drawLayer(RECT r,float ratio){
     }
     POINT pos={r.left,r.top},src={};
     SIZE size={w,h};BLENDFUNCTION blend={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-    bool ok=UpdateLayeredWindow(widget,nullptr,&pos,&size,dc,&src,0,&blend,ULW_ALPHA)!=FALSE;
+    bool ok=UpdateLayeredWindow(widget,nullptr,meterChild?nullptr:&pos,&size,dc,&src,0,&blend,ULW_ALPHA)!=FALSE;
     SelectObject(dc,before);DeleteObject(bm);DeleteDC(dc);
     return ok;
 }
@@ -68,7 +90,7 @@ bool slot(const meter::Layout& m,RECT& r,float& ratio){
     if(height<24*int(m.dpi)/96||height>100*int(m.dpi)/96)return false;
     RECT fg={};
     auto active=GetForegroundWindow();
-    if(active&&active!=m.bar&&active!=GetShellWindow()&&GetWindowRect(active,&fg)&&
+    if(!meterChild&&active&&active!=m.bar&&active!=GetShellWindow()&&GetWindowRect(active,&fg)&&
        fg.left<=screen.left&&fg.top<=screen.top&&fg.right>=screen.right&&fg.bottom>=screen.bottom){
         wchar_t cls[64]={};GetClassNameW(active,cls,64);
         if(wcscmp(cls,L"WorkerW")&&wcscmp(cls,L"Progman"))return false;
@@ -80,7 +102,7 @@ bool slot(const meter::Layout& m,RECT& r,float& ratio){
     return true;
 }
 void updateMeter(bool force=false){
-    if(!widget)return;
+    if(smoke)return;
     static DWORD other=0;
     static bool freeLeft=false;
     static UINT64 rescan=0;
@@ -91,16 +113,32 @@ void updateMeter(bool force=false){
         meterLight=preference(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",L"SystemUsesLightTheme",0)!=0;
         rescan=GetTickCount64()+10000;
     }
-    RECT r={};float ratio=1;
-    if(!freeLeft||!slot(meter::layout(other),r,ratio)){
-        if(IsWindowVisible(widget))ShowWindow(widget,SW_HIDE);
-        previousSpeed={};return;
+    // Keep the sample across temporary shell changes. Relayout and hover
+    // updates must not replace a valid rate with a zero-length interval.
+    if(!previousSpeed.at||GetTickCount64()-previousSpeed.at>=750){
+        auto current=meter::read();
+        if(!current.ports.empty()||!previousSpeed.at||current.at-previousSpeed.at>2500){
+            speed=meter::delta(previousSpeed,current);
+            previousSpeed=std::move(current);
+        }
     }
-    auto current=meter::read();
-    speed=meter::delta(previousSpeed,current);
-    previousSpeed=std::move(current);
+    auto layout=meter::layout(other);
+    RECT r={};float ratio=1;
+    if(!freeLeft||!layout.bar||!ensureMeter(layout.bar)||!slot(layout,r,ratio)){
+        if(widget&&IsWindowVisible(widget))ShowWindow(widget,SW_HIDE);
+        return;
+    }
     if(!drawLayer(r,ratio))return;
-    if(!IsWindowVisible(widget)||WindowFromPoint(middle(r))!=widget)
+    if(meterChild){
+        RECT actual={};
+        bool moved=!GetWindowRect(widget,&actual)||!EqualRect(&r,&actual);
+        if(moved||!IsWindowVisible(widget)||GetWindow(widget,GW_HWNDPREV)){
+            POINT origin={r.left,r.top};
+            if(ScreenToClient(layout.bar,&origin))
+                SetWindowPos(widget,HWND_TOP,origin.x,origin.y,0,0,
+                    SWP_SHOWWINDOW|SWP_NOACTIVATE|SWP_NOSIZE|(moved?0:SWP_NOMOVE));
+        }
+    }else if(!IsWindowVisible(widget)||WindowFromPoint(middle(r))!=widget)
         SetWindowPos(widget,HWND_TOPMOST,0,0,0,0,SWP_SHOWWINDOW|SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE);
 }
 LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
@@ -117,6 +155,9 @@ LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_LBUTTONUP:case WM_RBUTTONUP:
         if(msg==WM_LBUTTONUP)++leftClicks;else ++rightClicks;
         noticeUntil=0;showPanel(true);return 0;
+    case WM_NCDESTROY:
+        if(h==widget){widget=nullptr;meterBar=nullptr;meterHover=meterChild=false;}
+        break;
     case WM_CLOSE:return 0;
     }
     return DefWindowProcW(h,msg,wp,lp);
