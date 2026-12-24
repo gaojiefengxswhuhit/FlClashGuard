@@ -23,20 +23,22 @@ bool ensureMeter(HWND bar){
     return widget!=nullptr;
 }
 bool meterLight=false;
+int meterWidth(){return showSpeed?112:40;}
 void drawMeter(Graphics& g,float ratio,const meter::Rate& rate,bool light,bool hot){
     g.Clear(Color(1,0,0,0)); // Nonzero alpha keeps gaps between digits clickable.
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.ScaleTransform(ratio,ratio);
-    if(hot)roundRect(g,0,0,112,40,6,light?0x13000000:0x19ffffff);
+    if(hot)roundRect(g,0,0,float(meterWidth()),40,6,light?0x13000000:0x19ffffff);
     auto s=summary();
     auto color=light&&s.color==neutral?0xff536376:s.color;
     if(light&&s.color==green)color=0xff008662;
-    shield(g,4,11,17,color,s.color==green);
-    if(alertBadge()){
+    shield(g,showSpeed?4.f:9.f,showSpeed?11.f:9.f,showSpeed?17.f:22.f,color,s.color==green);
+    if(alertBadge()||(!showSpeed&&GetTickCount64()<noticeUntil)){
         SolidBrush dot(Color(light?0xffac4502:0xffffbe59));
-        g.FillEllipse(&dot,15.f,9.f,7.f,7.f);
+        g.FillEllipse(&dot,showSpeed?15.f:25.f,showSpeed?9.f:6.f,7.f,7.f);
     }
+    if(!showSpeed)return;
     if(GetTickCount64()<noticeUntil){
         text(g,meterNotice,23,1,87,20,12,light?0xff17202b:white,true,1);
         text(g,L"点击查看",23,20,87,17,11,light?0xff294b69:meterWarning?amber:green,false,1);
@@ -96,7 +98,7 @@ bool slot(const meter::Layout& m,RECT& r,float& ratio){
         if(wcscmp(cls,L"WorkerW")&&wcscmp(cls,L"Progman"))return false;
     }
     ratio=std::min(m.dpi/96.f,height/40.f);
-    int w=int(112*ratio+.5f),h=int(40*ratio+.5f);
+    int w=int(meterWidth()*ratio+.5f),h=int(40*ratio+.5f);
     LONG x=strip.left+int(4*ratio),y=strip.top+(height-h)/2;
     r={x,y,x+w,y+h};
     return true;
@@ -119,12 +121,17 @@ void updateMeter(bool force=false){
         auto current=meter::read();
         if(!current.ports.empty()||!previousSpeed.at||current.at-previousSpeed.at>2500){
             speed=meter::delta(previousSpeed,current);
+            int day=traffic::today();
+            if(page==Traffic&&selectedDate==book.date&&book.date!=day)selectedDate=day;
+            book.sample(day,current.at,speed);
+            if(page==Traffic&&IsWindowVisible(win))InvalidateRect(win,nullptr,FALSE);
             previousSpeed=std::move(current);
         }
     }
     auto layout=meter::layout(other);
     RECT r={};float ratio=1;
     if(!freeLeft||!layout.bar||!ensureMeter(layout.bar)||!slot(layout,r,ratio)){
+        hideSpeedTip();meterHover=false;
         if(widget&&IsWindowVisible(widget))ShowWindow(widget,SW_HIDE);
         return;
     }
@@ -144,11 +151,17 @@ void updateMeter(bool force=false){
 LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+    case WM_TIMER:
+        if(wp==12){KillTimer(h,12);updateSpeedTip(true);}
+        return 0;
     case WM_MOUSEMOVE:case WM_MOUSELEAVE:{
         bool hot=msg==WM_MOUSEMOVE;
         if(hot!=meterHover){
             meterHover=hot;
-            if(hot){TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,h,0};TrackMouseEvent(&track);}
+            if(hot){
+                TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,h,0};TrackMouseEvent(&track);
+                if(showSpeed&&!smoke&&!IsWindowVisible(win)){tipLoad={};tipLoad.read();SetTimer(h,12,380,nullptr);}
+            }else hideSpeedTip();
             RECT r={};if(GetWindowRect(h,&r)&&!IsRectEmpty(&r))drawLayer(r,(r.bottom-r.top)/40.f);
         }
         return 0;}
@@ -156,7 +169,7 @@ LRESULT CALLBACK meterProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_LBUTTONUP)++leftClicks;else ++rightClicks;
         noticeUntil=0;showPanel(true);return 0;
     case WM_NCDESTROY:
-        if(h==widget){widget=nullptr;meterBar=nullptr;meterHover=meterChild=false;}
+        if(h==widget){hideSpeedTip();meterHover=false;widget=nullptr;meterBar=nullptr;meterHover=meterChild=false;}
         break;
     case WM_CLOSE:return 0;
     }

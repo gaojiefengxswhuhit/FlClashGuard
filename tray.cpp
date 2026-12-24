@@ -1,6 +1,9 @@
 #include "guard.h"
+#include "startup.h"
+#include "login_protection.h"
 #include "journal.h"
 #include "meter.h"
+#include "traffic.h"
 #include "exit_ip.h"
 #include "panel_text.h"
 #include "local_ipv6.h"
@@ -58,7 +61,9 @@ constexpr UINT SHOW=WM_APP+5,IPDONE=WM_APP+6,REPORT=WM_APP+7;
 constexpr DWORD white=0xfff4f8fe,muted=0xffa0afc3,blue=0xff87b4ff,green=0xff58deb1,amber=0xffffbd68,red=0xffff8889;
 enum Action {None,Primary,CheckIP,More,Pause,Validate,Recover,Exit,Refresh,History,Tools,Open,Drops,Copy4,Copy6,Mask,
              Back,Previous,Next,Confirm,Notice,Waiting,Quit,Start,Resume,Stop,Local4,Local6,Versions,Install,OpenVerge,
-             AutoProtect,Alerts,Background,AlertHistory,TurnOff,Settings,PanelLog,MonitorLog,TemplateCheck};
+             LaunchAtLogin,AutoProtect,ShowSpeed,Alerts,Background,AlertHistory,TurnOff,Settings,PanelLog,MonitorLog,TemplateCheck,
+             Traffic,ImportHistory,MergeHistory,Older,Later,CalendarTab,DailyTab,YearTab,GoToday,
+             ChooseDay=100,ChooseMonth=140};
 constexpr auto alertKey=L"Software\\FlClashGuard";
 alerts::Sample aiSample;
 alerts::ExitWatch watch4,watch6;
@@ -79,8 +84,11 @@ updates::Release checkedRelease;
 std::string checkedImage;
 HWND widget=nullptr;
 bool meterAnchor=false,meterHover=false;
+bool showSpeed=true;
 meter::Sample previousSpeed;
 meter::Rate speed;
+traffic::Book book;
+traffic::Days pendingHistory;
 DWORD preference(const wchar_t* path,const wchar_t* key,DWORD fallback){
     DWORD size=sizeof(DWORD),value=0;
     return RegGetValueW(HKEY_CURRENT_USER,path,key,RRF_RT_REG_DWORD,nullptr,&value,&size)==ERROR_SUCCESS?value:fallback;
@@ -89,6 +97,14 @@ UINT taskbarCreated;
 State state;
 Net net;
 bool smoke=false,testNetwork=false;
+using startup::Setting;
+Setting loginSetting=Setting::Off;
+using LoginStatus=login_task::Status;
+LoginStatus protectionAtLogin=LoginStatus::Off;
+wstring exe();
+void readLogin(){
+    if(!smoke){loginSetting=startup::read(startup::path(),exe());protectionAtLogin=login_task::status();}
+}
 float scale=1;
 int hover=0,pressed=None;
 std::vector<wstring> events,alertEvents;
@@ -101,6 +117,8 @@ UINT64 requestId=0,replyDeadline=0;
 // replace each other so Back never replays a confirmation or a pending task.
 bool menuPage(int p){return p==More||p==Tools||p==Settings;}
 void setPage(int next){
+    if(next==Settings)readLogin();
+    if(page==Notice&&confirmAction==MergeHistory)pendingHistory.clear();
     page=next;offset=0;hover=pressed=None;
     replyDeadline=0;
     rows.clear();confirmAction=None;
@@ -108,7 +126,7 @@ void setPage(int next){
 }
 void navigate(int next){
     if(next==None)parents.clear();
-    else if(next!=page&&(menuPage(page)||page==Alerts))parents.push_back(page);
+    else if(next!=page&&(menuPage(page)||page==Alerts||page==Traffic))parents.push_back(page);
     setPage(next);
 }
 void goBack(){
@@ -286,6 +304,7 @@ HWND foregroundAtOpen=nullptr;
 ULONGLONG openedAt=0;
 // The same bounds drive rendering, pointer input and DPI tests.
 #include "panel.inl"
+#include "traffic_tip.inl"
 
 wstring meterNotice;
 bool meterWarning=false;
@@ -364,6 +383,7 @@ void place(){
     RedrawWindow(win,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
 }
 void showPanel(bool fromMeter=false){
+    hideSpeedTip();
     if(fromMeter&&panelInFront()){hidePanel();return;}
     refresh(false,true);meterAnchor=fromMeter;
     anchor=getAnchor();
@@ -504,6 +524,7 @@ bool receiveResult(const COPYDATASTRUCT* data){
     auto title=response.substr(0,split);
     requestId=0;
     record(title);
+    readLogin();
     if(page!=Waiting){
         if(!IsWindowVisible(win))notify(title.c_str(),title==L"操作失败");
         return true;
@@ -525,6 +546,11 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case SHOW:showPanel();return 0;
     case WM_COPYDATA:return receiveResult(reinterpret_cast<const COPYDATASTRUCT*>(lp));
     case REPORT:
+        if(wp==14)return 256|(showSpeed?512:0)|(page==Settings?128:0)|(int(protectionAtLogin)<<4)|int(loginSetting);
+        if(wp==11)return LRESULT(book.days.size());
+        if(wp==12)return LRESULT(book.points.size());
+        if(wp==13)return page==Traffic?1:page==Notice&&confirmAction==MergeHistory?2:page==More?3:0;
+        if(wp==10)return 0x5354424C;
         if(wp==9)return 100+int(health());
         if(wp==8)return 100+int(profileWatch.status);
         if(wp==7)return (lookup.backgroundEnabled?1:0)|(aiSample.complete?2:0)|(unread?4:0)|
@@ -542,7 +568,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(wp==4){
             SetTimer(win,4,43200000,nullptr);
             if(!smoke&&!updatePending)beginUpdate(false,false);
-        }else if(wp==2)syncPanel();else if(wp==3)updateMeter();else{refresh();sampleTick();}
+        }else if(wp==2)syncPanel();else if(wp==3){updateMeter();updateSpeedTip();}else{refresh();sampleTick();}
         return 0;
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
     case WM_DPICHANGED:
@@ -551,7 +577,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_APP+9:
         if(IsWindowVisible(h)){updateMeter(true);anchor=getAnchor();place();}
         return 0;
-    case WM_DISPLAYCHANGE:if(IsWindowVisible(h))hidePanel();return 0;
+    case WM_DISPLAYCHANGE:hideSpeedTip();if(IsWindowVisible(h))hidePanel();return 0;
     case WM_PAINT:{
         PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);
         if(r.right&&r.bottom){
@@ -587,14 +613,15 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_CLOSE:hidePanel();return 0;
     case WM_POWERBROADCAST:
         if(!smoke){
-            if(wp==PBT_APMSUSPEND)journal::write(false,L"系统准备睡眠");
+            if(wp==PBT_APMSUSPEND){book.save();hideSpeedTip();journal::write(false,L"系统准备睡眠");}
             if(wp==PBT_APMRESUMEAUTOMATIC){
+                previousSpeed={};speed={};book.points.clear();
                 journal::write(false,L"系统唤醒，重新核对保护");
                 PostMessageW(h,WM_TIMER,1,0);
             }
         }
         return TRUE;
-    case WM_QUERYENDSESSION:return TRUE;
+    case WM_QUERYENDSESSION:if(!smoke)book.save();return TRUE;
     case WM_DESTROY:{
         KillTimer(h,1);KillTimer(h,2);KillTimer(h,3);KillTimer(h,4);
         if(widget)DestroyWindow(widget);
@@ -623,9 +650,14 @@ int tray(bool show){
     scale=GetDpiForWindow(win)/96.f;
     templateCheck=preference(alertKey,L"CheckFlClashTemplate",0)==1;
     lookup.backgroundEnabled=preference(alertKey,L"MonitorExit",0)==1;
-    if(!smoke)journal::write(false,L"网速面板启动 · 仅手动保护");
+    if(!smoke){
+        showSpeed=preference(alertKey,L"ShowSpeed",1)!=0;
+        readLogin();
+        journal::write(false,L"网速面板启动");
+    }
     refresh(true);sampleTick();SetTimer(win,1,2000,nullptr);
     if(smoke)return runPanelTests();
+    if(!elevated())book.open();else book.blocked=true;
     wc.lpfnWndProc=meterProc;wc.lpszClassName=meter::CLASS;wc.hCursor=LoadCursorW(nullptr,IDC_HAND);
     if(RegisterClassW(&wc)){
         updateMeter(true);
@@ -634,6 +666,8 @@ int tray(bool show){
     SetTimer(win,4,15000,nullptr);
     if(show)showPanel();
     MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
+    book.save();
+    if(speedTip)DestroyWindow(speedTip);
     if(updater.joinable())updater.join();
     journal::write(false,L"网速面板退出");
     return 0;
@@ -680,6 +714,17 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
                 }
                 DWORD_PTR left=0,right=0;
                 DWORD_PTR probes=0;
+                if(SendMessageTimeoutW(running,REPORT,10,0,SMTO_ABORTIFHUNG,1000,&probes)&&probes==0x5354424C){
+                    DWORD_PTR days=0,points=0;
+                    SendMessageTimeoutW(running,REPORT,11,0,SMTO_ABORTIFHUNG,1000,&days);
+                    SendMessageTimeoutW(running,REPORT,12,0,SMTO_ABORTIFHUNG,1000,&points);
+                    sprintf_s(buf,"channel=stable traffic_days=%llu graph_samples=%llu\n",days,points);
+                    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
+                }
+                if(SendMessageTimeoutW(running,REPORT,14,0,SMTO_ABORTIFHUNG,1000,&probes)&&(probes&256)){
+                    sprintf_s(buf,"login_panel=%d login_protection=%d settings_open=%d show_speed=%d\n",int(probes&15),int((probes>>4)&7),!!(probes&128),!!(probes&512));
+                    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
+                }
                 if(SendMessageTimeoutW(running,REPORT,9,0,SMTO_ABORTIFHUNG,1000,&probes)&&probes>=100){
                     sprintf_s(buf,"monitor_missing=%d retrying=%d protection_ready=%d\n",probes==100+int(Health::Stopped),probes==100+int(Health::Retrying),probes==100+int(Health::Ready));
                     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
@@ -715,6 +760,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
                 }
             }
         }
+        else if(arg==login_task::argument||arg==L"--enable-login"||arg==L"--disable-login")
+            rc=elevated()?worker(arg,panelPid,panelRequest):ERROR_ACCESS_DENIED;
         else if(arg.empty()||arg==L"--show")rc=tray(!arg.empty());
         else if(arg==L"--arm"||arg==L"--off"||arg==L"--pause"||arg==L"--recover"||arg==L"--refresh"||arg==L"--resume"||arg==L"--validate"||arg==L"--drops")
             rc=elevated()?worker(arg,panelPid,panelRequest):(runAdmin(arg)?0:1);

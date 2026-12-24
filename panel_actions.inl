@@ -1,4 +1,14 @@
 // UI actions, confirmation boundaries and requests to the elevated worker.
+void saveLogin(Setting to){
+    if(!smoke&&(elevated()||!startup::change(startup::path(),exe(),loginSetting,to))){
+        readLogin();
+        note(L"未更改登录设置",L"请用普通权限运行。若已有同名快捷方式，请在 Windows 启动文件夹核对目标和参数。Guard 不会替换其他程序的启动项。");return;
+    }
+    loginSetting=to;
+    if(!smoke)journal::write(false,to==Setting::Off?L"已关闭面板自启动":L"已设置面板自启动");
+    if(page==Notice)goBack();
+    InvalidateRect(win,nullptr,FALSE);
+}
 void action(int id){
     if(installing)return;
     if(id==Primary&&health()==Health::Ready)id=profileRisk()?Open:Alerts;
@@ -7,16 +17,46 @@ void action(int id){
     if(id==AlertHistory){
         unread=false;navigate(AlertHistory);rows.assign(alertEvents.rbegin(),alertEvents.rend());return;
     }
-    if(id==Background||id==TemplateCheck){
-        bool& flag=id==Background?lookup.backgroundEnabled:templateCheck;
+    if(id==Background||id==TemplateCheck||id==ShowSpeed){
+        bool& flag=id==ShowSpeed?showSpeed:id==Background?lookup.backgroundEnabled:templateCheck;
         DWORD enabled=flag?0:1;
-        const wchar_t* key=id==Background?L"MonitorExit":L"CheckFlClashTemplate";
+        const wchar_t* key=id==ShowSpeed?L"ShowSpeed":id==Background?L"MonitorExit":L"CheckFlClashTemplate";
         if(!smoke&&RegSetKeyValueW(HKEY_CURRENT_USER,alertKey,key,REG_DWORD,&enabled,sizeof(enabled))!=ERROR_SUCCESS){
             note(L"无法保存设置",L"请确认当前用户有写入设置的权限。");return;
         }
         flag=!!enabled;
-        if(id==Background)lookup.nextBackground=0;
+        if(id==ShowSpeed){
+            if(!smoke){hideSpeedTip();updateMeter(true);}
+        }else if(id==Background)lookup.nextBackground=0;
         else if(!smoke)refresh();
+        InvalidateRect(win,nullptr,FALSE);return;
+    }
+    if(id==Traffic){
+        selectedDate=traffic::today();trafficTab=0;navigate(Traffic);return;
+    }
+    if(page==Traffic&&id!=Back&&id!=More){
+        if(id==ImportHistory){
+            if(smoke)return;
+            if(book.blocked){note(L"无法导入",L"本机流量文件不可用，未覆盖原文件。");return;}
+            auto records=traffic::discover(traffic::today());
+            if(records.empty()){
+                note(L"未找到旧记录",L"可将 TrafficMonitor 的 history_traffic.dat 复制到用户目录下的 TrafficMonitor 文件夹，再重试。只导入昨天及以前分开记录上下行的日期。");return;
+            }
+            pendingHistory.clear();
+            for(auto& row:records)if(!book.days.count(row.first))pendingHistory.insert(row);
+            if(pendingHistory.empty()){note(L"记录已是最新",L"已有日期不会重复累计。");return;}
+            ask(L"导入 TrafficMonitor 记录？",L"找到 "+to_wstring(pendingHistory.size())+
+                L" 天可补充的记录。只导入昨天及以前的空缺日期，保留原文件。\n\n旧版可能选择不同网卡，历史流量仅供参考。",MergeHistory,L"导入");return;
+        }
+        if(id==GoToday){selectedDate=traffic::today();trafficTab=0;}
+        else if(id==Older||id==Later){
+            auto next=shifted(id==Older?-1:1);if(next)selectedDate=next;
+        }else if(id>=CalendarTab&&id<=YearTab)trafficTab=id-CalendarTab;
+        else if(id>ChooseDay&&id<=ChooseDay+31)selectedDate=selectedDate/100*100+id-ChooseDay;
+        else if(id>ChooseMonth&&id<=ChooseMonth+12){
+            int ym=selectedDate/10000*100+id-ChooseMonth;
+            selectedDate=std::min(traffic::today(),ym*100+traffic::length(ym));trafficTab=0;
+        }
         InvalidateRect(win,nullptr,FALSE);return;
     }
     if(id==Versions){
@@ -79,8 +119,16 @@ void action(int id){
         id=confirmAction;
     }else{
         switch(id){
+        case LaunchAtLogin:
+            saveLogin(loginSetting==Setting::Panel?Setting::Off:Setting::Panel);return;
         case AutoProtect:
-            note(L"登录后请手动开启保护",L"本版不提供登录自动保护。请先开启代理和保护，再使用 AI 应用。\n\n升级会保留旧任务。如曾开启自动保护，请在任务计划程序中核对并禁用自己的 FlClashGuard-Logon 任务。");return;
+            if(protectionAtLogin==LoginStatus::Unknown){
+                note(L"无法核对登录任务",L"请检查 Windows 任务计划程序。没有修改任何设置。");return;
+            }
+            if(protectionAtLogin==LoginStatus::On||protectionAtLogin==LoginStatus::Missing)
+                ask(L"关闭登录自动保护？",L"确认 Windows 授权后，下次登录不再自动开启保护。当前保护和网速显示不变。",AutoProtect,L"关闭自动保护");
+            else ask(L"登录后自动保护？",L"现在授权一次，安装到 Program Files 并创建 Windows 登录任务。以后代理接管 IPv4 和 IPv6 后自动开启，不再弹窗或试用。\n\n等待时仍可能直连。代理掉线时，应用可能无法联网。",AutoProtect,L"授权并开启");
+            return;
         case Primary:
             switch(health()){
             case Health::Off:
@@ -101,7 +149,7 @@ void action(int id){
             break;
         case Exit:
             if(lookup.busy()){note(L"正在查询出口 IP",L"请稍后再退出。");return;}
-            ask(L"退出 Guard？",state.mode==Mode::Off?L"左下角的网速显示会关闭。登录后请记得手动开启保护。":L"退出显示不会解除已保留的保护。可重新运行 Guard，或紧急恢复网络。",Quit,L"退出 Guard");return;
+            ask(L"退出 Guard？",state.mode==Mode::Off?L"左下角的网速显示会关闭。登录保护任务独立运行。":L"退出显示不会解除已保留的保护。可重新运行 Guard，或紧急恢复网络。",Quit,L"退出 Guard");return;
         case Validate:ask(L"检查能否开启保护",L"Windows 会请求管理员授权。检查完成后自动撤销测试规则，不会开启保护，也不会断网。",Validate,L"开始检查");return;
         case Pause:ask(L"暂停保护 10 分钟？",L"这段时间内应用可以直接上网。倒计时结束或关闭倒计时窗口时，保护自动恢复。",Pause,L"暂停 10 分钟");return;
         case Refresh:ask(L"重新识别网卡",L"重新检查当前代理和虚拟网卡，更新保护规则。需要 Windows 管理员授权。",Refresh,L"重新识别");return;
@@ -111,6 +159,19 @@ void action(int id){
         if(id==Recover){ask(L"紧急恢复网络？",L"移除 FlClash Guard 的保护规则，允许应用直接上网。其他防火墙规则保持不变。",Recover,L"解除保护");return;}
     }
     switch(id){
+    case AutoProtect:{
+        bool enable=protectionAtLogin==LoginStatus::Off||protectionAtLogin==LoginStatus::Disabled;
+        if(smoke){protectionAtLogin=enable?LoginStatus::On:LoginStatus::Off;goBack();break;}
+        runAdmin(enable?L"--enable-login":L"--disable-login",true);break;
+    }
+    case MergeHistory:{
+        if(smoke||pendingHistory.empty())return;
+        size_t previous=book.days.size();
+        if(book.merge(pendingHistory)){
+            note(L"导入完成",L"已补充 "+to_wstring(book.days.size()-previous)+L" 天的流量记录。点击日历可查看每天的来源。");
+        }else note(L"保存失败",L"没有修改旧记录，请检查本机可用空间和写入权限。");
+        pendingHistory.clear();return;
+    }
     case Quit:DestroyWindow(win);break;
     case Install:beginUpdate(true,true);break;
     case Start:case Pause:

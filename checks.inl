@@ -13,6 +13,9 @@ int previewImage(bool online=false,const wchar_t* filename=nullptr){
 }
 int diagnostics(bool probe){
     auto s=inspect();auto n=network();int test=policyTests();
+    if(updates::test(false))++test;
+    if(!traffic::tests())++test;
+    if(!login_task::tests())++test;
     bool watchTests=alerts::tests();if(!watchTests)++test;
     bool profileTests=profile_check::tests();if(!profileTests)++test;
     bool cacheTests=ExitCache::tests();if(!cacheTests)++test;
@@ -36,7 +39,7 @@ int diagnostics(bool probe){
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     bool embedded=!!FindResourceW(nullptr,MAKEINTRESOURCEW(103),RT_RCDATA);
     if(embedded)++test;
-    sprintf_s(buf,"manual_only=1 embedded_worker=%d tun_permit_matches=%d\n",embedded,
+    sprintf_s(buf,"login_tests=1 embedded_worker=%d tun_permit_matches=%d\n",embedded,
         s.mode==Mode::On&&n.ready()&&s.client==n.client&&s.luid==n.luid);
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     for(auto c:clients){
@@ -57,6 +60,46 @@ int diagnostics(bool probe){
     }
     return (test||s.mode==Mode::Unknown||s.mode==Mode::Fault)?1:0;
 }
+}
+// Only synthetic samples are used in preview images.
+bool testTrafficViews(){
+    bool ok=traffic::tests();
+    int now=traffic::today();
+    int ym=moveMonth(now/100,-1);
+    book.date=ym*100+24;
+    for(int month=1;month<=12;month++)for(int d=1;d<=traffic::length(ym/100*100+month);d++){
+        if(d%13==0)continue;
+        UINT64 k=UINT64(month*d*17%31+1)*1024*1024;
+        book.days.emplace(ym/100*10000+month*100+d,traffic::Day{k*71,k*519,3299000,78120000,false});
+    }
+    for(UINT64 i=0;i<=60;i++){
+        double t=double(i);
+        traffic::push(book.points,1000+i*1000,{true,(10+5*sin(t*.28)+2*cos(t*1.2)+sin(t*4.4))*1048576,
+            (3+sin(t*.45)+cos(t*1.2))*1048576});
+    }
+    auto sample=[&](bool light){
+        float f=scale;
+        int w=int(tipW*f+.5f),h=int(tipH*f+.5f);
+        panel_text::Surface frame(w,h);
+        if(!frame.bits)return false;
+        paintTip(frame.dc,w,h,f,book,book.points.back().rate,1,61000,{0,0,17,58},
+                 {L"保护已开启",L"",L"",green},light);
+        GdiFlush();
+        Bitmap img(w,h,4*w,PixelFormat32bppRGB,frame.bits);
+        CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+        return img.Save(light?L"build\\tip-light.png":L"build\\tip-dark.png",&png,nullptr)==Ok;
+    };
+    ok=ok&&sample(true)&&sample(false);
+    action(Traffic);action(Older);action(ChooseDay+24);
+    ok=ok&&page==Traffic&&selectedDate==book.date&&trafficHit(268,25)==ImportHistory&&
+        trafficHit(298,61)==YearTab&&previewImage(false,L"build\\calendar.png")==0;
+    action(DailyTab);ok=ok&&trafficHit(20,182)==ChooseDay+1&&previewImage(false,L"build\\bars.png")==0;
+    action(YearTab);ok=ok&&previewImage(false,L"build\\year.png")==0;
+    action(ChooseMonth+ym%100);ok=ok&&selectedDate/100==ym&&!trafficTab;
+    action(GoToday);ok=ok&&selectedDate==now&&!shifted(1);
+    action(Back);
+    book={};
+    return ok&&page==More;
 }
 int runPanelTests(){
     auto style=GetWindowLongPtrW(win,GWL_STYLE),ex=GetWindowLongPtrW(win,GWL_EXSTYLE);
@@ -186,9 +229,15 @@ int runPanelTests(){
     profileWatch.status=profile_check::Status::Good;
     action(More);
     bool pages=page==More&&previewImage(false,L"build\\menu.png")==0;
+    bool trafficOK=testTrafficViews();
+    sprintf_s(line,"traffic_views=%d\n",trafficOK);
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line,(DWORD)strlen(line),&bytes,nullptr);
+    pages=pages&&trafficOK;
     action(Settings);
-    pages=pages&&page==Settings&&target(298,160)==Background&&target(298,91)==AutoProtect;
-    pages=pages&&target(298,225)==TemplateCheck&&target(298,307)==Versions;
+    templateCheck=false;
+    pages=pages&&page==Settings&&target(298,232)==Background&&target(298,126)==AutoProtect;
+    pages=pages&&target(298,283)==TemplateCheck&&target(298,337)==Versions&&target(298,75)==LaunchAtLogin;
+    pages=pages&&target(298,181)==ShowSpeed&&showSpeed&&meterWidth()==112;
     action(TemplateCheck);pages=pages&&templateCheck;
     action(TemplateCheck);pages=pages&&!templateCheck;
     action(Background);pages=pages&&!lookup.backgroundEnabled;
@@ -224,10 +273,23 @@ int runPanelTests(){
     pages=pages&&page==None;
     action(More);action(Settings);
     aiSample={};unread=false;lastAlert.clear();
-    pages=pages&&target(298,91)==AutoProtect&&previewImage(false,L"build\\manual-only.png")==0;
+    action(LaunchAtLogin);
+    pages=pages&&loginSetting==Setting::Panel&&previewImage(false,L"build\\startup.png")==0;
     action(AutoProtect);
-    pages=pages&&page==Notice&&confirmAction==None&&previewImage(false,L"build\\login-info.png")==0;
+    pages=pages&&page==Notice&&confirmAction==AutoProtect&&previewImage(false,L"build\\login-info.png")==0;
     action(Back);pages=pages&&page==Settings;
+    action(AutoProtect);action(Confirm);
+    pages=pages&&page==Settings&&protectionAtLogin==LoginStatus::On&&loginSetting==Setting::Panel;
+    pages=pages&&previewImage(false,L"build\\startup-on.png")==0;
+    action(ShowSpeed);
+    pages=pages&&page==Settings&&!showSpeed&&meterWidth()==40&&loginSetting==Setting::Panel&&
+        protectionAtLogin==LoginStatus::On&&previewImage(false,L"build\\speed-off.png")==0;
+    action(ShowSpeed);
+    pages=pages&&showSpeed&&meterWidth()==112&&loginSetting==Setting::Panel&&protectionAtLogin==LoginStatus::On;
+    action(LaunchAtLogin);pages=pages&&loginSetting==Setting::Off&&protectionAtLogin==LoginStatus::On;
+    action(AutoProtect);action(Back);pages=pages&&protectionAtLogin==LoginStatus::On;
+    action(AutoProtect);action(Confirm);
+    pages=pages&&page==Settings&&loginSetting==Setting::Off&&protectionAtLogin==LoginStatus::Off;
     action(Back);pages=pages&&page==More;
     auto savedRules=state;
     state.mode=Mode::On;
