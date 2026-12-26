@@ -323,6 +323,32 @@ int runPanelTests(){
     --lookup.revision;lookup.pending=0;
     auto originalNet=net;auto originalState=state;
     state={Mode::On,123};net={123,10,41,true,true};monitorMissing=false;
+    {
+        auto oldVersion=installedLoginVersion;
+        auto oldLogin=protectionAtLogin;
+        protectionAtLogin=LoginStatus::On;
+        installedLoginVersion=L"1.8.5";
+        releaseInfo={"1.8.7",updates::Bytes(32),L"优化更新提示，改善任务栏显示。"};
+        bool good=differentLoginVersion()&&updateAllowed(Health::Ready,false)&&updateAllowed(Health::Off,false)&&
+            !updateAllowed(Health::Ready,true)&&!updateAllowed(Health::Off,true)&&
+            target(90,301)==Primary&&target(170,301)==None&&target(275,301)==Versions&&
+            previewImage(false,L"build\\update-home.png")==0;
+        for(auto h:{Health::Waiting,Health::Trial,Health::Paused,Health::Retrying,Health::Stopped,Health::Unknown,Health::Fault})
+            good=good&&!updateAllowed(h,false);
+        action(Versions);
+        good=good&&page==Notice&&confirmAction==Install&&target(240,226)==Confirm&&target(70,226)==Back&&
+            body.find(releaseInfo.notes)!=wstring::npos&&previewImage(false,L"build\\update-offer.png")==0;
+        action(Back);good=good&&page==None&&!installing&&!updatePending;
+        action(More);action(Settings);
+        good=good&&previewImage(false,L"build\\update-settings.png")==0;
+        navigate(None);monitorMissing=true;action(Versions);
+        good=good&&page==Notice&&confirmAction==None;
+        action(Back);monitorMissing=false;
+        installedLoginVersion=oldVersion;protectionAtLogin=oldLogin;releaseInfo={};offeredRelease={};
+        sprintf_s(line,"update_offer=%d\n",good);
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line,(DWORD)strlen(line),&bytes,nullptr);
+        ok=ok&&good;
+    }
     action(Primary);pages=pages&&page==Alerts;
     action(Back);pages=pages&&page==None;
     action(More);action(TurnOff);

@@ -3,6 +3,8 @@
 #include "guard.h"
 #include "release_key.h"
 #include <bcrypt.h>
+#include <winver.h>
+#pragma comment(lib,"version.lib")
 #pragma comment(lib,"bcrypt.lib")
 
 namespace updates {
@@ -14,6 +16,7 @@ using Version=std::array<unsigned,3>;
 struct Release {
     std::string version;
     Bytes hash;
+    wstring notes;
     wstring label()const{return wstring(version.begin(),version.end());}
 };
 inline Version parseVersion(const std::string& name){
@@ -54,15 +57,9 @@ inline Bytes decode(const std::string& s){
     }
     return bytes;
 }
-// Fixed format, only the version and SHA-256 are signed. No remote command or URL.
-inline Release verify(const std::string& content){
-    auto end=content.find('\n');
-    if(end<5||end>17||content.size()!=end+194||content[end+65]!='\n')return {};
-    auto tag=content.substr(0,end);
-    if(parseVersion(tag)==Version{})return {};
-    auto hash=decode(content.substr(end+1,64)),signature=decode(content.substr(end+66));
-    if(hash.size()!=32||signature.size()!=64)return {};
-    auto input=digest(content.substr(0,end+66));
+inline bool signedByPublisher(const std::string& payload,Bytes signature){
+    if(signature.size()!=64)return false;
+    auto input=digest(payload);
     BCRYPT_ALG_HANDLE alg=nullptr;
     if(input.size()!=32||BCryptOpenAlgorithmProvider(&alg,BCRYPT_ECDSA_P256_ALGORITHM,nullptr,0)<0)return {};
     BCRYPT_KEY_HANDLE pub=nullptr;
@@ -72,7 +69,35 @@ inline Release verify(const std::string& content){
         BCryptDestroyKey(pub);
     }
     BCryptCloseAlgorithmProvider(alg,0);
-    return ok?Release{tag,hash}:Release{};
+    return ok;
+}
+// Preserve the exact three-line manifest used by older stable releases.
+inline Release verify(const std::string& content){
+    auto end=content.find('\n');
+    if(end<5||end>17||content.size()!=end+194||content[end+65]!='\n')return {};
+    auto tag=content.substr(0,end);
+    if(parseVersion(tag)==Version{})return {};
+    auto hash=decode(content.substr(end+1,64));
+    if(hash.size()!=32||!signedByPublisher(content.substr(0,end+66),decode(content.substr(end+66))))return {};
+    return {tag,hash,{}};
+}
+inline wstring notesFor(const Release& release,const std::string& raw){
+    auto prefix="Guard-notes-v1\n"+release.version+"\n";
+    if(raw.size()<=prefix.size()+129||raw.size()>512||raw.compare(0,prefix.size(),prefix)!=0)return {};
+    const auto end=raw.size()-128;
+    if(raw[end-1]!='\n'||!signedByPublisher(raw.substr(0,end),decode(raw.substr(end))))return {};
+    wchar_t text[42]={};
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,raw.data()+prefix.size(),int(end-1-prefix.size()),text,42);
+    for(int i=0;i<n;i++)if(text[i]<32||text[i]==127)return {};
+    return wstring(text,n);
+}
+inline wstring fileVersion(const wstring& file){
+    DWORD unused=0,n=GetFileVersionInfoSizeW(file.c_str(),&unused);
+    if(!n||n>1024*1024)return {};
+    Bytes data(n);LPVOID raw=nullptr;UINT size=0;
+    if(!GetFileVersionInfoW(file.c_str(),0,n,data.data())||
+       !VerQueryValueW(data.data(),L"\\StringFileInfo\\040904B0\\FileVersion",&raw,&size)||!raw||size<2||size>40)return {};
+    return static_cast<LPCWSTR>(raw);
 }
 struct Internet {
     HINTERNET h;
@@ -102,7 +127,9 @@ inline std::string fetch(const wstring& path,DWORD bound){
     return {};
 }
 inline Release latest(){
-    return verify(fetch(wstring(repo)+L"latest/download/update.txt",512));
+    auto r=verify(fetch(wstring(repo)+L"latest/download/update.txt",512));
+    if(newer(r))r.notes=notesFor(r,fetch(wstring(repo)+L"download/v"+r.label()+L"/notes.txt",512));
+    return r;
 }
 inline std::string download(const Release& release){
     if(release.hash.size()!=32||parseVersion(release.version)==Version{})return {};
@@ -110,11 +137,42 @@ inline std::string download(const Release& release){
     if(image.size()<2||image[0]!='M'||image[1]!='Z'||digest(image)!=release.hash)return {};
     return image;
 }
-inline bool replace(const wstring& app,const Release& release,const std::string& bytes){
+// A candidate acknowledges a real panel startup. Neither process touches the
+// monitor, firewall policy, startup task or privileged installation directory.
+constexpr wchar_t handoffArg[]=L"--panel-handoff ";
+struct Handoff {
+    Handle ready,accept,cancel;
+    wstring token;
+    bool open(bool create){
+        GUID guid={};
+        if(create){
+            wchar_t buf[40]={};
+            if(FAILED(CoCreateGuid(&guid))||!StringFromGUID2(guid,buf,40))return false;
+            token=buf;
+        }else if(token.size()!=38||FAILED(CLSIDFromString(token.c_str(),&guid)))return false;
+        auto event=[&](Handle& h,const wchar_t* suffix){
+            auto name=L"Local\\FlClashGuard.Update."+token+suffix;
+            if(!create){h.h=OpenEventW(SYNCHRONIZE|EVENT_MODIFY_STATE,FALSE,name.c_str());return h.h!=nullptr;}
+            h.h=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
+            return h.h&&GetLastError()!=ERROR_ALREADY_EXISTS;
+        };
+        return event(ready,L".Ready")&&event(accept,L".Accept")&&event(cancel,L".Cancel");
+    }
+    bool acknowledge(){
+        HANDLE signals[]={cancel.h,accept.h};
+        return SetEvent(ready.h)&&WaitForMultipleObjects(2,signals,FALSE,30000)==WAIT_OBJECT_0+1;
+    }
+};
+inline bool replace(const wstring& app,const Release& release,const std::string& bytes,
+                    const std::function<bool()>& unchanged,bool& restoreFailed){
+    restoreFailed=false;
     if(!newer(release)||release.hash.size()!=32||digest(bytes)!=release.hash||bytes.size()>limit)return false;
     auto tail=L"."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
     auto tmp=app+tail+L".new",backup=app+tail+L".bak";
     if(app.size()+tail.size()+5>=MAX_PATH)return false;
+    Handoff gates;
+    if(!gates.open(true))return false;
+    auto cmd=L"\""+app+L"\" "+handoffArg+gates.token;
     bool written=false;
     {
         Handle file(CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
@@ -122,20 +180,27 @@ inline bool replace(const wstring& app,const Release& release,const std::string&
         DWORD n=0;
         written=WriteFile(file.h,bytes.data(),DWORD(bytes.size()),&n,nullptr)&&n==bytes.size()&&FlushFileBuffers(file.h);
     }
-    if(!written||inspect().mode!=Mode::Off||!MoveFileW(app.c_str(),backup.c_str())){
+    if(!written||fileVersion(tmp)!=release.label()||!unchanged()||!MoveFileW(app.c_str(),backup.c_str())){
         DeleteFileW(tmp.c_str());return false;
     }
     if(!MoveFileW(tmp.c_str(),app.c_str())){
-        MoveFileW(backup.c_str(),app.c_str());DeleteFileW(tmp.c_str());return false;
+        restoreFailed=!MoveFileW(backup.c_str(),app.c_str());DeleteFileW(tmp.c_str());return false;
     }
     STARTUPINFOW info={sizeof(info)};PROCESS_INFORMATION pi={};
-    auto cmd=L"\""+app+L"\" --after-update "+to_wstring(GetCurrentProcessId());
-    if(!CreateProcessW(app.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&info,&pi)){
-        if(MoveFileW(app.c_str(),tmp.c_str())&&MoveFileW(backup.c_str(),app.c_str()))DeleteFileW(tmp.c_str());
-        return false;
+    if(CreateProcessW(app.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&info,&pi)){
+        CloseHandle(pi.hThread);
+        Handle child(pi.hProcess);
+        HANDLE signals[]={child.h,gates.ready.h};
+        auto result=WaitForMultipleObjects(2,signals,FALSE,15000);
+        bool ok=false;
+        try{ok=result==WAIT_OBJECT_0+1&&unchanged()&&WaitForSingleObject(child.h,0)==WAIT_TIMEOUT;}catch(...){}
+        if(ok&&SetEvent(gates.accept.h))return true;
+        SetEvent(gates.cancel.h);
+        WaitForSingleObject(child.h,2000);
     }
-    CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
-    return true;
+    restoreFailed=!MoveFileW(app.c_str(),tmp.c_str())||!MoveFileW(backup.c_str(),app.c_str());
+    if(!restoreFailed)DeleteFileW(tmp.c_str());
+    return false;
 }
 inline int test(bool online){
     bool ok=parseVersion("1.10.0")>parseVersion("1.9.9")&&parseVersion("1.1.4/..")==Version{}&&

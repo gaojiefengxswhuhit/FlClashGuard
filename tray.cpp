@@ -76,12 +76,17 @@ bool profileRisk(){return profile_check::risk(profileWatch.status);}
 bool alertActive(){return profileRisk()||aiSample.risk()!=0||watch4.local||watch6.local;}
 bool alertBadge(){return unread||alertActive();}
 HWND win=nullptr;
-constexpr UINT UPDATE_DONE=WM_APP+12;
-updates::Release releaseInfo;
+constexpr UINT UPDATE_DONE=WM_APP+12,STARTED=WM_APP+13;
+updates::Release releaseInfo,offeredRelease;
 bool updatePending=false,updateManual=false,installing=false;
+updates::Handoff handoff;
+bool swapped=false,restoreFailed=false;
+wstring installedLoginVersion;
+bool differentLoginVersion(){
+    return !installedLoginVersion.empty()&&installedLoginVersion!=GUARD_VERSION_W;
+}
 std::thread updater;
 updates::Release checkedRelease;
-std::string checkedImage;
 HWND widget=nullptr;
 bool meterAnchor=false,meterHover=false;
 bool showSpeed=true;
@@ -103,7 +108,14 @@ using LoginStatus=login_task::Status;
 LoginStatus protectionAtLogin=LoginStatus::Off;
 wstring exe();
 void readLogin(){
-    if(!smoke){loginSetting=startup::read(startup::path(),exe());protectionAtLogin=login_task::status();}
+    if(!smoke){
+        loginSetting=startup::read(startup::path(),exe());protectionAtLogin=login_task::status();
+        installedLoginVersion.clear();
+        if(protectionAtLogin==LoginStatus::On||protectionAtLogin==LoginStatus::Disabled){
+            try{installedLoginVersion=updates::fileVersion(login_task::folder(login_task::account())+L"\\FlClashGuard.exe");}
+            catch(...){}
+        }
+    }
 }
 float scale=1;
 int hover=0,pressed=None;
@@ -200,6 +212,18 @@ Health health(){
     case Mode::Fault:return Health::Fault;
     default:return Health::Unknown;
     }
+}
+bool updateAllowed(Health h,bool admin){
+    return !admin&&(h==Health::Off||h==Health::Ready);
+}
+bool stillProtectedAs(const State& expected){
+    if(inspect()!=expected)return false;
+    if(expected.mode==Mode::Off)return true;
+    if(expected.mode!=Mode::On||monitorRetrying())return false;
+    Handle primary(OpenMutexW(SYNCHRONIZE,FALSE,journal::primaryName));
+    if(!primary.h&&GetLastError()!=ERROR_ACCESS_DENIED)return false;
+    auto n=network();
+    return n.ready()&&n.luid==expected.luid&&n.client==expected.client;
 }
 struct Summary {wstring heading,desc,action;DWORD color;};
 Summary summary(){
@@ -415,7 +439,7 @@ void syncPanel(){
 #include "speed_widget.inl"
 
 void checkIP(bool background){
-    if(profileRisk()||!lookup.start(background))return;
+    if(installing||profileRisk()||!lookup.start(background))return;
     copied=None;
     InvalidateRect(win,nullptr,FALSE);
     for(unsigned bit:{1u,2u}){
@@ -472,24 +496,39 @@ void offer(){
     if(!updates::newer(releaseInfo)){
         if(releaseInfo.version.empty())note(L"检查更新失败",L"无法连接 GitHub 或更新签名无效，已保留当前版本。");
         else note(L"已是最新版本",L"FlClash Guard " GUARD_VERSION_W L"\n启动后及运行期间每 12 小时检查一次。只有确认安装才会下载新版程序。");
-    }else if(state.mode!=Mode::Off)
-        note(L"发现新版 "+releaseInfo.label(),L"保护开启或状态不明时暂不安装。稍后可从「更多」安装，新版不会主动关闭保护。");
-    else ask(L"发现新版 "+releaseInfo.label(),L"从 GitHub 下载新版，验证文件后自动重启 Guard。当前版本会在程序目录保留备份。",Install,L"安装并重启");
+    }else if(!updateAllowed(health(),elevated()))
+        note(L"发现新版 "+releaseInfo.label(),elevated()?L"请用普通权限打开面板后更新。":L"请等保护状态稳定后重试，无需关闭保护。");
+    else{
+        offeredRelease=releaseInfo;
+        auto message=releaseInfo.notes.empty()?wstring(L"下载后将验证新版并保留旧版备份。"):releaseInfo.notes;
+        message+=health()==Health::Ready?L"\n\n只重启面板，网络保护保持开启。":L"\n\n只重启面板，当前保护仍将关闭。";
+        message+=L"\n启动失败时尝试恢复旧版。";
+        ask(L"发现新版 "+releaseInfo.label(),message,Install,L"立即更新");
+    }
 }
 void beginUpdate(bool install,bool manual){
     if(updatePending)return;
-    if(install&&(elevated()||state.mode!=Mode::Off||!updates::newer(releaseInfo))){
-        note(L"暂不能更新",L"只在保护关闭且以普通权限运行时安装。");return;
+    if(install&&(!updateAllowed(health(),elevated())||!updates::newer(offeredRelease)||
+        offeredRelease.hash!=releaseInfo.hash||offeredRelease.version!=releaseInfo.version||!stillProtectedAs(state))){
+        note(L"暂不能更新",L"版本或保护状态已变化，请用普通权限重新检查。无需关闭保护。");return;
     }
+    if(install&&book.dirty&&!book.blocked&&!book.save()){
+        note(L"暂不能更新",L"流量记录保存失败，请检查磁盘空间后重试。");return;
+    }
+    swapped=restoreFailed=false;
     installing=install;updateManual=manual;
-    if(manual){navigate(Versions);heading=install?L"正在下载新版":L"正在检查更新";body=install?L"正在下载并验证文件…":L"正在连接 GitHub…";}
+    if(manual){navigate(Versions);heading=install?L"正在更新面板":L"正在检查更新";body=install?L"正在下载、验证并启动新版。\n当前保护设置保持不变。":L"正在连接 GitHub…";}
     try{
         updatePending=true;
-        updater=std::thread([release=releaseInfo,install,target=win]{
+        updater=std::thread([release=offeredRelease,install,target=win,expected=state,file=exe()]{
             try{
-                if(install)checkedImage=updates::download(release);
+                if(install){
+                    auto data=updates::download(release);
+                    if(!data.empty())swapped=updates::replace(file,release,data,
+                        [expected]{return stillProtectedAs(expected);},restoreFailed);
+                }
                 else checkedRelease=updates::latest();
-            }catch(...){checkedImage.clear();checkedRelease={};}
+            }catch(...){checkedRelease={};}
             PostMessageW(target,UPDATE_DONE,0,0);
         });
     }catch(...){updatePending=installing=false;if(manual)note(L"稍后再试",L"无法启动更新检查。");}
@@ -500,15 +539,21 @@ void finishUpdate(){
     updatePending=false;
     if(installing){
         installing=false;
-        auto data=std::move(checkedImage);
-        if(!lookup.busy()&&!elevated()&&!data.empty()&&updates::replace(exe(),releaseInfo,data)){
+        if(swapped){
+            journal::write(false,L"新版面板启动并核对保护状态，交接完成");
             DestroyWindow(win);return;
         }
-        if(page==Versions)note(L"未安装更新",L"请确认网络可用、程序目录可写且没有正在执行的操作。保护开启时会延后安装。");
+        journal::write(false,restoreFailed?L"还原文件失败，检查程序目录中的备份":L"更新未完成，保留原面板");
+        if(restoreFailed)note(L"请检查程序文件",L"还原文件失败，旧面板仍在运行。请核对程序目录中的 .bak 备份，暂勿退出面板。");
+        else if(page==Versions)note(L"未安装更新",L"已保留原面板。请确认网络正常、程序目录可写且保护状态稳定后重试。");
         else notify(L"更新未完成",true);
     }else{
-        releaseInfo=std::move(checkedRelease);
-        if(updateManual&&page==Versions)offer();
+        bool failed=checkedRelease.version.empty();
+        if(!failed)releaseInfo=std::move(checkedRelease);
+        checkedRelease={};
+        if(failed&&!updateManual)return;
+        if(failed&&page==Versions)note(L"检查更新失败",L"无法连接 GitHub 或更新签名无效，已保留当前版本。");
+        else if(updateManual&&page==Versions)offer();
         else if(updates::newer(releaseInfo))notify(L"发现新版本",false);
     }
     InvalidateRect(win,nullptr,FALSE);
@@ -543,6 +588,18 @@ bool receiveResult(const COPYDATASTRUCT* data){
 LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     if(taskbarCreated&&msg==taskbarCreated){hidePanel();updateMeter(true);return 0;}
     switch(msg){
+    case STARTED:
+        if(!handoff.token.empty()){
+            if(!updateAllowed(health(),false)||!stillProtectedAs(state)||!handoff.acknowledge()){
+                book.blocked=true;DestroyWindow(win);return 0;
+            }
+            handoff.token.clear();
+            SetWindowTextW(win,TITLE);
+            journal::write(false,L"网速面板启动 · 更新完成");
+            notify(L"更新完成",false);
+            updateMeter(true);
+        }
+        return 0;
     case SHOW:showPanel();return 0;
     case WM_COPYDATA:return receiveResult(reinterpret_cast<const COPYDATASTRUCT*>(lp));
     case REPORT:
@@ -568,7 +625,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(wp==4){
             SetTimer(win,4,43200000,nullptr);
             if(!smoke&&!updatePending)beginUpdate(false,false);
-        }else if(wp==2)syncPanel();else if(wp==3){updateMeter();updateSpeedTip();}else{refresh();sampleTick();}
+        }else if(wp==2)syncPanel();else if(wp==3){if(!installing){updateMeter();updateSpeedTip();}}else{refresh();sampleTick();}
         return 0;
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
     case WM_DPICHANGED:
@@ -633,7 +690,10 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
 
 int tray(bool show){
     Handle single(CreateMutexW(nullptr,FALSE,smoke?L"Local\\FlClashGuard.Test.6c13c9e7":L"Local\\FlClashGuard.Tray.6c13c9e7"));
-    if(!single.h||GetLastError()==ERROR_ALREADY_EXISTS){
+    bool receiving=!handoff.token.empty();
+    bool existing=GetLastError()==ERROR_ALREADY_EXISTS;
+    if(receiving&&(!existing||!single.h||elevated()))return 5;
+    if(!single.h||(existing&&!receiving)){
         if(smoke)return 4;
         HWND other=FindWindowW(CLASSNAME,TITLE);
         if(other){DWORD pid=0;GetWindowThreadProcessId(other,&pid);AllowSetForegroundWindow(pid);PostMessageW(other,SHOW,0,0);return 0;}
@@ -644,7 +704,7 @@ int tray(bool show){
     wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     if(!RegisterClassW(&wc))return 2;
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
-    win=CreateWindowExW(WINDOW_EX,CLASSNAME,smoke?L"Guard UI test":TITLE,WINDOW_STYLE,0,0,WIDTH,HEIGHT,nullptr,nullptr,instance,nullptr);
+    win=CreateWindowExW(WINDOW_EX,CLASSNAME,smoke?L"Guard UI test":receiving?L"Guard update":TITLE,WINDOW_STYLE,0,0,WIDTH,HEIGHT,nullptr,nullptr,instance,nullptr);
     if(!win)return 3;
     DWORD corner=2;DwmSetWindowAttribute(win,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner));
     scale=GetDpiForWindow(win)/96.f;
@@ -653,22 +713,24 @@ int tray(bool show){
     if(!smoke){
         showSpeed=preference(alertKey,L"ShowSpeed",1)!=0;
         readLogin();
-        journal::write(false,L"网速面板启动");
+        if(!receiving)journal::write(false,L"网速面板启动");
     }
     refresh(true);sampleTick();SetTimer(win,1,2000,nullptr);
     if(smoke)return runPanelTests();
     if(!elevated())book.open();else book.blocked=true;
     wc.lpfnWndProc=meterProc;wc.lpszClassName=meter::CLASS;wc.hCursor=LoadCursorW(nullptr,IDC_HAND);
     if(RegisterClassW(&wc)){
-        updateMeter(true);
+        if(!receiving)updateMeter(true);
+        else if(!ensureMeter(FindWindowW(L"Shell_TrayWnd",nullptr)))return 6;
         SetTimer(win,3,1000,nullptr);
-    }
+    }else if(receiving)return 6;
     SetTimer(win,4,15000,nullptr);
+    if(receiving&&!PostMessageW(win,STARTED,0,0))return 7;
     if(show)showPanel();
     MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
-    book.save();
-    if(speedTip)DestroyWindow(speedTip);
     if(updater.joinable())updater.join();
+    if(!swapped)book.save();
+    if(speedTip)DestroyWindow(speedTip);
     journal::write(false,L"网速面板退出");
     return 0;
 }
@@ -688,6 +750,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
         if(arg==L"--self-test"||arg==L"--probe")rc=diagnostics(arg==L"--probe");
         else if(arg==L"--meter-test")rc=meter::test();
         else if(arg==L"--update-test")rc=updates::test(true);
+        else if(arg.rfind(updates::handoffArg,0)==0){
+            handoff.token=arg.substr(wcslen(updates::handoffArg));
+            rc=handoff.open(false)?tray(false):5;
+        }
         else if(arg.rfind(L"--after-update ",0)==0){
             DWORD pid=wcstoul(arg.c_str()+15,nullptr,10);
             Handle old(OpenProcess(SYNCHRONIZE,FALSE,pid));

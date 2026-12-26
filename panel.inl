@@ -20,7 +20,8 @@ std::vector<Entry> entries(){
                 {ShowSpeed,L"显示网速",156,51,showSpeed?L"在任务栏显示上传和下载速度":L"仅显示盾牌，继续统计流量"},
                 {Background,L"后台检查出口",207,51,L"保护和双栈就绪时，每 5 分钟一次"},
                 {TemplateCheck,L"FlClash 配置检查",258,51,L"仅适用 Ai / Proxies / Final 分组"},
-                {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",313,49,L"正式版 · 更新前会先征求确认"}};
+                {Versions,updates::newer(releaseInfo)?L"安装新版本":L"检查更新",313,49,
+                    differentLoginVersion()?L"登录组件版本不同 · 仅更新面板":L"正式版 · 更新前会先征求确认"}};
     }
     if(page==Tools){
         if(state.mode==Mode::Off)list.push_back({Validate,L"检查能否开启保护"});
@@ -113,7 +114,9 @@ void renderMore(Graphics& g){
         roundRect(g,14,y,316,h-1,7,hover==id?highlight():card());
         glyph(g,itemSymbol(id),34,cy,15,panelInk(id==Recover?amber:muted));
         text(g,item.name,55,item.description?cy-23:y,239,item.description?24:h,13.5f,panelInk(white),item.description!=nullptr);
-        if(item.description)text(g,item.description,55,cy-1,216,22,11.5f,panelInk(muted));
+        if(id==AutoProtect&&protectionAtLogin==LoginStatus::On&&differentLoginVersion())
+            text(g,L"已安装登录组件 v"+installedLoginVersion,55,cy-1,216,22,11.5f,panelInk(muted));
+        else if(item.description)text(g,item.description,55,cy-1,216,22,11.5f,panelInk(muted));
         if(id==Traffic||id==Tools||id==Settings)glyph(g,0xe76c,307,cy,11,panelInk(muted));
         if(id==LaunchAtLogin)toggle(g,cy,startup::active(loginSetting));
         if(id==ShowSpeed)toggle(g,cy,showSpeed);
@@ -222,8 +225,16 @@ void renderPage(Graphics& g){
         g.DrawString(body.c_str(),-1,&font,RectF(23,52,298,147),&sf,&ink);
     }
     if(confirmAction){
-        button(Back,L"取消",16,128);
+        button(Back,confirmAction==Install?L"稍后再说":L"取消",16,128);
         button(Confirm,confirmLabel,154,174,true);
+        if(confirmAction==Install){
+            roundRect(g,16,267,312,75,8,card());
+            text(g,L"当前面板",28,274,110,27,12,panelInk(muted));
+            text(g,L"v" GUARD_VERSION_W,138,274,178,27,12,panelInk(white),true,2);
+            text(g,L"登录保护组件",28,306,112,27,12,panelInk(muted));
+            text(g,installedLoginVersion.empty()?protectionAtLogin==LoginStatus::Off?wstring(L"未启用"):wstring(L"版本未知"):
+                L"v"+installedLoginVersion+L" · 保留",140,306,176,27,12,panelInk(white),false,2);
+        }
     }else button(Back,L"返回",16,312);
 }
 void render(Graphics& g,float factor){
@@ -276,7 +287,14 @@ void render(Graphics& g,float factor){
     row(172,false,localIPs.v4,localIPs.name,true);
     roundRect(g,27,223,290,.5f,.25f,divider());
     row(223,true,localIPs.v6,localIPs.name,true);
-    if(health()==Health::Ready&&!profileRisk()){
+    if(updates::newer(releaseInfo)){
+        bool details=health()==Health::Ready&&!profileRisk();
+        roundRect(g,16,283,151,37,8,hot(Primary)?highlight():card());
+        text(g,details?L"保护详情":s.action,16,283,151,37,13,panelInk(alertBadge()?amber:white),true,1);
+        roundRect(g,176,283,152,37,8,hot(Versions)?(lightPanel?0xff1775bb:0xffa9ccff):panelInk(blue));
+        text(g,installing?wstring(L"正在更新…"):L"更新到 "+releaseInfo.label(),176,283,152,37,13,
+            lightPanel?white:0xff0d1a2a,true,1);
+    }else if(health()==Health::Ready&&!profileRisk()){
         roundRect(g,16,283,312,37,8,hot(Primary)?highlight():card());
         glyph(g,0xea18,34,301,15,panelInk(alertBadge()?amber:green));
         text(g,L"保护详情",50,283,118,37,13,panelInk(white),true);
@@ -350,7 +368,10 @@ int hit(int px,int py){
         if(y<223&&!localIPs.v4.empty())return Local4;
         if(y>=223&&!localIPs.v6.empty())return Local6;
     }
-    if(x>=16&&x<328&&y>=283&&y<320)return Primary;
+    if(x>=16&&x<328&&y>=283&&y<320){
+        if(updates::newer(releaseInfo)&&x>=167)return x>=176?Versions:None;
+        return Primary;
+    }
     if(y>=325&&y<362&&x>=16&&x<328){
         if(x<120)return lookup.busy()?None:CheckIP;
         return x<224?Mask:More;
