@@ -826,7 +826,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR cmd,int){
                 }
             }
         }
-        else if(arg==login_task::argument||arg==L"--enable-login"||arg==L"--disable-login")
+        else if(arg==login_task::argument||arg==L"--validate-only"||arg==L"--enable-login"||arg==L"--disable-login")
             rc=elevated()?worker(arg,panelPid,panelRequest):ERROR_ACCESS_DENIED;
         else if(arg.empty()||arg==L"--show")rc=tray(!arg.empty());
         else if(arg==L"--arm"||arg==L"--off"||arg==L"--pause"||arg==L"--recover"||arg==L"--refresh"||arg==L"--resume"||arg==L"--validate"||arg==L"--drops")

@@ -29,7 +29,7 @@ int diagnostics(bool probe){
         probeTests,recent.state==native6::Online,recent.state==native6::Unreachable,recent.showCaution(s.mode));
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     profile_check::Watch profile;
-    profile.update(preference(alertKey,L"CheckFlClashTemplate",0)==1&&n.client==Client::Fl&&n.pid&&!n.conflict);
+    profile.update(preference(alertKey,L"CheckFlClashTemplate",0)==1&&isFl(n.client)&&n.pid&&!n.conflict);
     sprintf_s(buf,"cache_tests=%d profile_tests=%d config_checked=%d config_risk=%d config_status=%d\n",
         cacheTests,profileTests,profile.status!=profile_check::Status::Idle,profile_check::risk(profile.status),int(profile.status));
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
@@ -46,7 +46,7 @@ int diagnostics(bool probe){
         FWP_BYTE_BLOB* app=nullptr;
         auto rc=FwpmGetAppIdFromFileName0(coreFile(c).c_str(),&app);
         sprintf_s(buf,"client=%s installed=%d appid=%d selected=%d ready=%d conflict=%d\n",
-            c==Client::Fl?"FlClash":c==Client::Verge?"Verge":"VergeAlpha",installed(c),!rc&&app&&app->size,
+            c==Client::Fl?"FlClash":c==Client::FlHelper?"FlClashHelper":c==Client::Verge?"Verge":"VergeAlpha",installed(c),!rc&&app&&app->size,
             n.pid&&n.client==c,n.ready()&&n.client==c,n.conflict);
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
         if(app)FwpmFreeMemory0(reinterpret_cast<void**>(&app));
@@ -328,20 +328,22 @@ int runPanelTests(){
         auto oldLogin=protectionAtLogin;
         protectionAtLogin=LoginStatus::On;
         installedLoginVersion=L"1.8.5";
-        releaseInfo={"1.8.7",updates::Bytes(32),L"优化更新提示，改善任务栏显示。"};
+        auto next=updates::parseVersion(updates::current);
+        auto future=std::to_string(next[0])+"."+std::to_string(next[1])+"."+std::to_string(next[2]+1);
+        releaseInfo={future,updates::Bytes(32),L"优化更新提示，改善任务栏显示。"};
         bool good=differentLoginVersion()&&updateAllowed(Health::Ready,false)&&updateAllowed(Health::Off,false)&&
             !updateAllowed(Health::Ready,true)&&!updateAllowed(Health::Off,true)&&
             target(90,301)==Primary&&target(170,301)==None&&target(275,301)==Versions&&
             previewImage(false,L"build\\update-home.png")==0;
         for(auto h:{Health::Waiting,Health::Trial,Health::Paused,Health::Retrying,Health::Stopped,Health::Unknown,Health::Fault})
             good=good&&!updateAllowed(h,false);
-        action(Versions);
+        if(updates::newer(releaseInfo))action(Versions);else good=false;
         good=good&&page==Notice&&confirmAction==Install&&target(240,226)==Confirm&&target(70,226)==Back&&
             body.find(releaseInfo.notes)!=wstring::npos&&previewImage(false,L"build\\update-offer.png")==0;
         action(Back);good=good&&page==None&&!installing&&!updatePending;
         action(More);action(Settings);
         good=good&&previewImage(false,L"build\\update-settings.png")==0;
-        navigate(None);monitorMissing=true;action(Versions);
+        navigate(None);monitorMissing=true;if(updates::newer(releaseInfo))action(Versions);else good=false;
         good=good&&page==Notice&&confirmAction==None;
         action(Back);monitorMissing=false;
         installedLoginVersion=oldVersion;protectionAtLogin=oldLogin;releaseInfo={};offeredRelease={};

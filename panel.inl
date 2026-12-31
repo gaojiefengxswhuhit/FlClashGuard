@@ -31,8 +31,8 @@ std::vector<Entry> entries(){
             list.push_back({Drops,L"拦截记录"});
     }else{
         auto active=net.pid||state.mode==Mode::Off?net.client:state.client;
-        if(active==Client::Fl||(!net.pid&&installed(Client::Fl)))list.push_back({Open,L"打开 FlClash"});
-        if(active!=Client::Fl||(!net.pid&&installed(Client::Verge)))list.push_back({OpenVerge,L"打开 Clash Verge"});
+        if(isFl(active)||(!net.pid&&installed(Client::Fl)))list.push_back({Open,L"打开 FlClash"});
+        if(!isFl(active)||(!net.pid&&installed(Client::Verge)))list.push_back({OpenVerge,L"打开 Clash Verge"});
         list.push_back({Traffic,L"流量统计"});
         list.push_back({Settings,L"设置"});
         list.push_back({Tools,L"网络诊断"});
@@ -132,8 +132,8 @@ constexpr int perPage=5;
 void renderPage(Graphics& g){
     if(page==Alerts){
         header(g,L"保护详情");
-        text(g,net.client==Client::Fl?L"FlClash 配置":L"Clash Verge 配置",17,44,135,28,12,panelInk(muted),true);
-        text(g,net.client==Client::Fl?profile_check::label(profileWatch.status):L"未检查",141,44,185,28,12,
+        text(g,isFl(net.client)?L"FlClash 配置":L"Clash Verge 配置",17,44,135,28,12,panelInk(muted),true);
+        text(g,isFl(net.client)?profile_check::label(profileWatch.status):L"未检查",141,44,185,28,12,
             panelInk(profileRisk()?red:profileWatch.status==profile_check::Status::Good?green:muted),true,2);
         roundRect(g,15,74,314,100,9,card());
         for(unsigned i=0;i<3;i++){

@@ -3,7 +3,7 @@ void refresh(bool initial=false,bool opening=false){
     auto prior=view();
     state=inspect();net=network();
     const auto previousProfile=profileWatch.status;
-    bool configChanged=!smoke&&profileWatch.update(templateCheck&&net.client==Client::Fl&&net.pid&&!net.conflict);
+    bool configChanged=!smoke&&profileWatch.update(templateCheck&&isFl(net.client)&&net.pid&&!net.conflict);
     if(configChanged){
         lookup.last={};
         if(profileRisk()&&previousProfile!=profileWatch.status){

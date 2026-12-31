@@ -8,7 +8,7 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
 
 [下载 Windows x64 版](https://github.com/gaojiefengxswhuhit/FlClashGuard/releases/latest/download/FlClashGuard.exe) · [版本说明与校验值](https://github.com/gaojiefengxswhuhit/FlClashGuard/releases/latest) · [快速上手](#使用) · [恢复网络](#恢复网络)
 
-> **1.8.6 正式版** 从这一版开始，保护正常开启时就能更新面板。首页会提示新版本。点开查看更新说明，确认后才下载程序。更新时后台继续执行断线保护。[从 1.8.5 升级](#更新与构建)
+> **1.8.7 正式版** 修复 FlClash 0.9.7 更新后网络被拦截的问题。使用登录自动保护的用户请同时[更新登录后台](#支持的客户端)。[从 1.8.5 升级](#更新与构建)
 
 登录自动保护默认关闭。打开「更多 → 设置 → 登录后自动保护」并确认一次 Windows 管理员授权，以后登录时会等待代理双栈就绪，再自动开启保护。**登录到保护就绪之间仍可能直连。** 以前用过旧任务的用户请先在任务计划程序中核对并禁用自己的 FlClashGuard-Logon 任务。开发测试时，Microsoft Defender 曾隔离一个未公开的旧登录组件，原因未确认。本版不包含该组件，请勿恢复隔离文件或添加安全排除项。
 
@@ -66,8 +66,12 @@ FlClash Guard 是一款 Windows 11 任务栏工具。你可以单独用它看网
 
 | 客户端 | 系统 Program Files 下的核心文件 | 识别的虚拟网卡名 |
 | --- | --- | --- |
-| FlClash | `FlClash\FlClashCore.exe` | `FlClash` |
+| FlClash | `FlClash\FlClashCore.exe` 或 `FlClashHelperService\FlClashCore.exe` | `FlClash` |
 | Clash Verge Rev | `Clash Verge\verge-mihomo.exe` 或 `verge-mihomo-alpha.exe` | `Mihomo`、`Meta`、`Clash Verge` |
+
+FlClash 0.9.7 支持服务目录下的核心和描述为「FlClash Tunnel」的虚拟网卡。保护后台核对正在运行的核心完整路径，切换时同时更新 IPv4 和 IPv6 放行规则。两个目录的核心同时运行时等待冲突解除。
+
+**已开启登录自动保护的用户**需要更新独立后台。请先暂停敏感应用，在旧面板关闭当前保护并等待后台退出，关闭「登录后自动保护」，再安装新版并重新打开该开关。若已经升级面板，可在新版中按同样顺序关闭保护、关闭并重开登录开关。最后手动开启保护并确认联网。操作期间应用可能直连。仅更新面板不会替换登录任务副本。
 
 两款客户端可以同时安装。建议一次只开一个 TUN。Guard 根据双栈路由自动识别当前客户端，不需要手动选择。规则只给一个核心路径和一张虚拟网卡放行。两条样本路由分属不同客户端，或 Verge 两种核心同时运行且无法区分时，请关闭多余的核心再检查。
 
