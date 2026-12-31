@@ -29,7 +29,7 @@ int diagnostics(bool probe){
         probeTests,recent.state==native6::Online,recent.state==native6::Unreachable,recent.showCaution(s.mode));
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
     profile_check::Watch profile;
-    profile.update(preference(alertKey,L"CheckFlClashTemplate",0)==1&&n.client==Client::Fl&&n.pid&&!n.conflict);
+    profile.update(preference(alertKey,L"CheckFlClashTemplate",0)==1&&isFl(n.client)&&n.pid&&!n.conflict);
     sprintf_s(buf,"cache_tests=%d profile_tests=%d config_checked=%d config_risk=%d config_status=%d\n",
         cacheTests,profileTests,profile.status!=profile_check::Status::Idle,profile_check::risk(profile.status),int(profile.status));
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
@@ -46,7 +46,7 @@ int diagnostics(bool probe){
         FWP_BYTE_BLOB* app=nullptr;
         auto rc=FwpmGetAppIdFromFileName0(coreFile(c).c_str(),&app);
         sprintf_s(buf,"client=%s installed=%d appid=%d selected=%d ready=%d conflict=%d\n",
-            c==Client::Fl?"FlClash":c==Client::Verge?"Verge":"VergeAlpha",installed(c),!rc&&app&&app->size,
+            c==Client::Fl?"FlClash":c==Client::FlHelper?"FlClashHelper":c==Client::Verge?"Verge":"VergeAlpha",installed(c),!rc&&app&&app->size,
             n.pid&&n.client==c,n.ready()&&n.client==c,n.conflict);
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),buf,(DWORD)strlen(buf),&bytes,nullptr);
         if(app)FwpmFreeMemory0(reinterpret_cast<void**>(&app));

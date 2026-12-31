@@ -176,7 +176,7 @@ bool hasLayer(HANDLE engine,bool trial){
     if(status==DWORD(FWP_E_SUBLAYER_NOT_FOUND))return false;
     check(status,L"无法读取筛选子层");return true;
 }
-bool get(HANDLE engine,bool trial,Rule rule,UINT64* context=nullptr){
+bool get(HANDLE engine,bool trial,Rule rule,UINT64* context=nullptr,const FWP_BYTE_BLOB* expected=nullptr){
     if(context)*context=0;
     GUID g=id(trial,rule.family,rule.kind);WfpMem<FWPM_FILTER0> v;
     DWORD rc=FwpmFilterGetByKey0(engine,&g,&v.p);
@@ -197,9 +197,12 @@ bool get(HANDLE engine,bool trial,Rule rule,UINT64* context=nullptr){
         if(f.numFilterConditions!=1||f.filterCondition[0].fieldKey!=FWPM_CONDITION_ALE_APP_ID||
            f.filterCondition[0].matchType!=FWP_MATCH_EQUAL||f.filterCondition[0].conditionValue.type!=FWP_BYTE_BLOB_TYPE||
            !f.filterCondition[0].conditionValue.byteBlob)throw Error{ERROR_INVALID_DATA,L"核心规则无法识别"};
+        auto actual=f.filterCondition[0].conditionValue.byteBlob;
+        if(expected&&(!actual->data||actual->size!=expected->size||memcmp(actual->data,expected->data,actual->size)))
+            throw Error{ERROR_INVALID_DATA,L"核心路径与实际放行规则不一致"};
         // Older releases did not tag the single FlClash core.
         if(f.providerData.size){
-            if(f.providerData.size!=1||!f.providerData.data||*f.providerData.data>BYTE(Client::Alpha))
+            if(f.providerData.size!=1||!f.providerData.data||*f.providerData.data>BYTE(Client::FlHelper))
                 throw Error{ERROR_INVALID_DATA,L"无法识别保护客户端"};
             if(context)*context=*f.providerData.data;
         }
@@ -217,7 +220,7 @@ template<class Lookup>State readRules(bool trial,Lookup read){
     bool a=read(Rule{4,Tun},&s.luid),b=read(Rule{6,Tun},&v6);
     if(a!=b||s.luid!=v6)return {Mode::Fault};
     UINT64 app4=0,app6=0;
-    if(!read(Rule{4,Core},&app4)||!read(Rule{6,Core},&app6)||app4!=app6||app4>BYTE(Client::Alpha))return {Mode::Fault};
+    if(!read(Rule{4,Core},&app4)||!read(Rule{6,Core},&app6)||app4!=app6||app4>BYTE(Client::FlHelper))return {Mode::Fault};
     s.client=Client(app4);
     for(auto r:plan(0))if(r.kind!=Core&&!read(r,nullptr))return {Mode::Fault};
     if(!trial){
@@ -256,7 +259,7 @@ void install(Engine& e,bool trial,UINT64 luid,FWP_BYTE_BLOB* app,bool dryRun=fal
             for(unsigned family:{4u,6u}){
                 UINT64 bound=0,until=0,core=0;
                 Filter({family,Pause},trial,0,nullptr,12345).add(e.h);
-                if(!get(e.h,trial,{family,Core},&core)||core!=BYTE(client)||
+                if(!get(e.h,trial,{family,Core},&core,app)||core!=BYTE(client)||
                    !get(e.h,trial,{family,Tun},&bound)||bound!=luid||
                    !get(e.h,trial,{family,Pause},&until)||until!=12345)
                     throw Error{ERROR_INVALID_DATA,L"预检事务内读取失败"};
@@ -267,12 +270,15 @@ void install(Engine& e,bool trial,UINT64 luid,FWP_BYTE_BLOB* app,bool dryRun=fal
 void appId(Client c,WfpMem<FWP_BYTE_BLOB>& app){
     check(FwpmGetAppIdFromFileName0(coreFile(c).c_str(),&app.p),L"无法识别代理核心文件");
 }
+bool needsCoreSwitch(const State& current,const Net& net){
+    return net.ready()&&net.client!=current.client;
+}
 bool rebind(Engine& e,const Net& net){
     const auto current=status(e.h);
     if(current.mode==Mode::Fault)throw Error{ERROR_INVALID_DATA,L"规则不完整，暂缓更新网卡"};
     if(current.mode!=Mode::On&&current.mode!=Mode::Paused)return false;
     UINT64 luid=net.ready()?net.luid:0;
-    bool switchCore=net.ready()&&net.client!=current.client;
+    bool switchCore=needsCoreSwitch(current,net);
     if(!switchCore&&luid==current.luid)return false;
     WfpMem<FWP_BYTE_BLOB> app;
     if(switchCore)appId(net.client,app);
@@ -284,16 +290,20 @@ bool rebind(Engine& e,const Net& net){
             if(switchCore){
                 erase(e.h,{family,Core});
                 Filter({family,Core},false,0,app.p,0,net.client).add(e.h);
+                UINT64 selected=0;
+                if(!get(e.h,false,{family,Core},&selected,app.p)||selected!=BYTE(net.client))
+                    throw Error{ERROR_INVALID_DATA,L"核心路径切换校验失败"};
             }
             erase(e.h,{family,Tun});
             if(luid)Filter({family,Tun},false,luid,nullptr).add(e.h);
         }
         changed=true;
     });
-    if(changed)journal::write(true,luid?L"已更新双栈虚拟网卡放行，保留默认拦截":L"已收回虚拟网卡放行，保留默认拦截");
+    if(changed&&switchCore)journal::write(true,L"已同步切换双栈核心路径和虚拟网卡");
+    else if(changed)journal::write(true,luid?L"已更新双栈虚拟网卡放行，保留默认拦截":L"已收回虚拟网卡放行，保留默认拦截");
     return changed;
 }
-void validate(){
+void validate(bool interactive){
     Engine stat;
     if(status(stat.h).mode!=Mode::Off)throw Error{ERROR_BUSY,L"请在未开启保护时检查规则"};
     auto n=network(true);
@@ -304,7 +314,7 @@ void validate(){
     install(trial,true,n.luid,app.p,true,n.client);
     install(stat,false,n.luid,app.p,true,n.client);
     if(status(stat.h).mode!=Mode::Off)throw Error{ERROR_INVALID_DATA,L"预检后状态变化，请核查"};
-    report(L"检查通过",L"可以试用保护。检查用的规则已撤销，保护尚未开启。");
+    if(interactive)report(L"检查通过",L"可以试用保护。检查用的规则已撤销，保护尚未开启。");
 }
 void drops(){
     Engine e;auto s=status(e.h);
@@ -539,7 +549,7 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
                 enable?L"下次登录会等待代理接管 IPv4 和 IPv6，再自动开启保护。等待期间仍可能直连。":L"下次登录不再自动开启保护。当前保护不变。");
         }
         else if(arg==L"--arm")start(false);
-        else if(arg==L"--validate")validate();
+        else if(arg==L"--validate"||arg==L"--validate-only")validate(arg==L"--validate");
         else if(arg==L"--drops")drops();
         else if(arg==L"--pause")pauseGuard();
         else if(arg==L"--resume"||arg==L"--recover"||arg==L"--off"){
@@ -567,7 +577,7 @@ int worker(const wstring& arg,DWORD trayPid,UINT64 request){
         return 0;
     }catch(const Error& x){
         journal::write(true,x.step.c_str(),x.code);
-        if(arg==login_task::argument)return static_cast<int>(x.code);
+        if(arg==login_task::argument||arg==L"--validate-only")return static_cast<int>(x.code);
         if(arg==L"--enable-login"||arg==L"--disable-login"){
             if(panelPid)sendResult(L"请核对登录任务",explain(x));
             return static_cast<int>(x.code);
@@ -586,7 +596,23 @@ int policyTests(){
     if(!select({100,200,0},11,22).conflict||select({100,200,0},11,22).ready()||
        select({0,200,300},22,22).ready()||select({100,0,0},22,22).ready()||
        select({0,200,0},22,0).ready()||select({},22,22).ready()||select({0,200,0},77,77).ready())bad++;
+    auto helper=select({0,0,0,400},11,11);
+    State legacy={Mode::On,11},updated=legacy;updated.client=Client::FlHelper;
+    if(!helper.ready()||helper.client!=Client::FlHelper||helper.pid!=400||
+       !needsCoreSwitch(legacy,helper)||!needsCoreSwitch(updated,fl)||needsCoreSwitch(updated,helper)||
+       select({100,0,0,400},11,11).ready()||select({0,0,0,400},11,22).ready()||
+       !matchesImage(Client::FlHelper,(programFiles()+L"\\FlClashHelperService\\FlClashCore.exe").c_str())||
+       matchesImage(Client::FlHelper,coreFile(Client::Fl).c_str())||
+       matchesImage(Client::FlHelper,L"C:\\Temp\\FlClashCore.exe")||
+       clientFile(Client::Fl)!=clientFile(Client::FlHelper))bad++;
     MIB_IF_ROW2 testRow={};testRow.OperStatus=IfOperStatusUp;
+    wcscpy_s(testRow.Description,L"FlClash Tunnel");wcscpy_s(testRow.Alias,L"FlClash");
+    if(!knownTunnel(testRow,true)||knownTunnel(testRow,false))bad++;
+    testRow.InterfaceAndOperStatusFlags.HardwareInterface=1;
+    if(knownTunnel(testRow,true))bad++;
+    testRow.InterfaceAndOperStatusFlags.HardwareInterface=0;
+    wcscpy_s(testRow.Description,L"FlClash Tunnel Fake");
+    if(knownTunnel(testRow,true))bad++;
     wcscpy_s(testRow.Description,L"Meta Tunnel");wcscpy_s(testRow.Alias,L"Mihomo");
     if(!knownTunnel(testRow,false)||knownTunnel(testRow,true))bad++;
     testRow.InterfaceAndOperStatusFlags.HardwareInterface=1;
